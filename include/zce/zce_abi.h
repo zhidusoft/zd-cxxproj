@@ -50,8 +50,10 @@
  * - 6: (ymwang78/libzce#303) zce::IStream gains the virtual functions pending_write_bytes() and
  *      on_write_drained(), the write side of backpressure, which moves the vtable of every
  *      stream (Tcp, HttpStream, zce_ssl, ...); SyncStream overrides on_write_drained().
+ * - 7: (zhidusoft/libzce#337) Machine::setBootFailure() / zce_vm_note_boot_failure(): a module
+ *      reports why start() failed. An older libzce does not export that symbol.
  */
-#define ZCE_ABI_VERSION 6
+#define ZCE_ABI_VERSION 7
 
 #define ZCE_ABI_STR_(x) #x
 #define ZCE_ABI_STR(x) ZCE_ABI_STR_(x)
