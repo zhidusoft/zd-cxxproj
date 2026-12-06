@@ -247,6 +247,15 @@ class ZCE_API Machine : public zce::TaskQueue {
 
     virtual int start() = 0;
 
+    /**
+     * @brief Stage and text kept with a failed start().
+     *
+     * Call from start() before returning below zero. The return value stays the error code.
+     * An empty detail leaves the generated "Machine::start failed" line. A VM that becomes
+     * ready does not report this.
+     */
+    void setBootFailure(const std::string& stage, const std::string& detail);
+
     virtual void stop() = 0;
 
     virtual int call_dblock(zce_int64 objid, const std::string& method, ::zce::RefBlock& dblock,
@@ -443,4 +452,17 @@ class VirtualMachineProxy : public zce::Object {
 
 }  // namespace zvm
 
+}  // namespace zce
+
+extern "C" {
+/** @brief Implementation of Machine::setBootFailure(); stored inside libzce. */
+ZCE_API void zce_vm_note_boot_failure(zce::zvm::Machine* vm, const char* stage, const char* detail);
+}
+
+namespace zce {
+namespace zvm {
+inline void Machine::setBootFailure(const std::string& stage, const std::string& detail) {
+    zce_vm_note_boot_failure(this, stage.c_str(), detail.c_str());
+}
+}  // namespace zvm
 }  // namespace zce
