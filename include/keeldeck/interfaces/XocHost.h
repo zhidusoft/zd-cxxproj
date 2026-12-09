@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "XocExport.h"
+#include "XocHostInstances.h"
 #include <QIcon>
 #include <QSize>
 #include <QString>

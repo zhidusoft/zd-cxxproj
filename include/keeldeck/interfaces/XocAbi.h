@@ -45,7 +45,8 @@
 // 8: IProject adds canRenameProject() and renameProject() virtual slots (issue #462).
 // 9: XocHost.h adds xocMarkWorkspaceModified() and xocPluginDisplayName(); ProjectFactory adds
 //    translateTypeName() and translateTypeDescription().
-#define XOC_PLUGIN_ABI_VERSION 9
+// 10: XocHost.h adds XocHostEndpoint, xocWorkspaceHosts(), and xocListInstances().
+#define XOC_PLUGIN_ABI_VERSION 10
 
 /**
  * @brief IXocPlugin 的 Qt 接口标识
