@@ -6,6 +6,7 @@
 #include <QList>
 #include <QJsonObject>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <vector>
 #include "IProject.h"
@@ -14,6 +15,10 @@
 #include "IStormRouter.h"
 #include "XocExport.h"
 #include "XocInstanceInfo.h"
+
+namespace xoc {
+struct ProjectHostInternalAccess;
+}  // namespace xoc
 
 /**
  * @brief ProjectHost 类 - Solution 和 ProjectInstance 之间的中间层
@@ -251,6 +256,7 @@ private:
     void setHostTopicSnapshot(const QString& topic);
 
     friend class ProjectHostStormRouter;
+    friend struct xoc::ProjectHostInternalAccess;
 
   private:
     // 数据成员
