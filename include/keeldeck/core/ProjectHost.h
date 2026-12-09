@@ -16,13 +16,8 @@
 #include "XocExport.h"
 #include "XocInstanceInfo.h"
 
-class ProjectHost;
-
 namespace xoc {
-bool queryConnectedProjectHostInstances(
-    ProjectHost* host, QObject* context,
-    std::function<void(int, const QString&, const QList<XocInstanceInfo>&)> callback,
-    int timeoutMs);
+struct ProjectHostInternalAccess;
 }  // namespace xoc
 
 /**
@@ -261,10 +256,7 @@ private:
     void setHostTopicSnapshot(const QString& topic);
 
     friend class ProjectHostStormRouter;
-    friend bool xoc::queryConnectedProjectHostInstances(
-        ProjectHost* host, QObject* context,
-        std::function<void(int, const QString&, const QList<XocInstanceInfo>&)> callback,
-        int timeoutMs);
+    friend struct xoc::ProjectHostInternalAccess;
 
   private:
     // 数据成员
