@@ -402,7 +402,7 @@ or idle.
 # with DynamicQpKernel=1, else SCS; prediction and action block: software; K^-1: Cholesky).
 mpcctrl <instance> pl stop
 
-# Back to unprobed: released, unavailable and disabled devices are probed at the next cycle,
+# Back to unprobed: released, unavailable and disabled devices are probed at their next use,
 # the consecutive-timeout count is cleared (this also ends the "disabled after three timeouts"
 # state without restarting KeelHost). A device that is ready stays open.
 mpcctrl <instance> pl start
@@ -442,12 +442,15 @@ Swapping the PL application of a running worker:
 mpcctrl <instance> pl stop                                             # all three released
 sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --wait 10               # unload through the guard
 sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --ensure <app> --wait 10   # load the new application
-mpcctrl <instance> pl start                                            # probed at the next cycle
-mpcctrl <instance> pl status   # after a control cycle: the new application's devices ready, the others unavailable
+mpcctrl <instance> pl start                                            # each device probed at its next use
+mpcctrl <instance> pl status   # after a control cycle: QP and prediction ready if the application has them
 ```
 
-`pl start` only allows the probe: a device shows `unprobed` until the next control cycle uses it, so
-look at `pl status` after at least one cycle. `pl stop` does not wait for a block that timed out
+`pl start` only allows the probe: a device shows `unprobed` until a cycle uses it. The QP kernel and
+the prediction IP are used every cycle, so look at `pl status` after at least one cycle. The K^-1 /
+action-block IP is used only by a cycle that changes the K^-1 matrix set or the action block's tables:
+it stays `unprobed` until such a cycle (with a project that changes neither, for good), and then
+turns `ready` (or `unavailable` on an application without it). `pl stop` does not wait for a block that timed out
 and may still run on an IP; the guard looks again for about 3 s and refuses while an IP is busy, so
 an unload refused for a busy IP can simply be tried again a little later.
 
@@ -1129,7 +1132,7 @@ PL 应用。`pl` 让运维在不停 KeelHost 的情况下，让运行中的 work
 # 预测和动作块：软件；K⁻¹：Cholesky）。
 mpcctrl <实例> pl stop
 
-# 回到「未探测」：released、unavailable、disabled 的设备在下一个周期探测，连续超时计数清零
+# 回到「未探测」：released、unavailable、disabled 的设备在下一次用到时探测，连续超时计数清零
 # （也就解除了「连续三次超时后停用」，不用重启 KeelHost）。ready 的设备保持打开。
 mpcctrl <实例> pl start
 
@@ -1166,12 +1169,14 @@ mpcctrl <实例> pl status --json
 mpcctrl <实例> pl stop                                                 # 三个都是 released
 sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --wait 10               # 经守卫卸载
 sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --ensure <应用> --wait 10   # 加载新应用
-mpcctrl <实例> pl start                                                # 下一个周期探测
-mpcctrl <实例> pl status   # 过一个控制周期之后：新应用有的设备 ready，没有的 unavailable
+mpcctrl <实例> pl start                                                # 每个设备在下一次用到时探测
+mpcctrl <实例> pl status   # 过一个控制周期之后：应用有 QP 核、预测 IP 的，这两个是 ready
 ```
 
-`pl start` 只是允许探测：设备要到下一个控制周期用到它时才探测，在那之前 `pl status` 显示
-`unprobed`，所以至少过一个周期再看。`pl stop` 不等超时之后还可能在 IP 上跑的块；守卫自己会
+`pl start` 只是允许探测：设备要到有周期用到它时才探测，在那之前 `pl status` 显示 `unprobed`。
+QP 核和预测 IP 每个周期都用，所以至少过一个周期再看。K^-1 / 动作块 IP 只有换 K^-1 矩阵集或
+动作块表的周期才用：在那样的周期之前它一直是 `unprobed`（工程两样都不换时一直如此），之后变成
+`ready`（应用里没有它时是 `unavailable`）。`pl stop` 不等超时之后还可能在 IP 上跑的块；守卫自己会
 再看约 3 s，IP 还忙就拒绝，因为 IP 忙被拒绝的卸载过一会再试即可。
 
 整个过程控制不断：`pl stop` 和 `pl start` 之间每个周期都由软件回退给出答案。忘了 `pl start`
