@@ -182,6 +182,7 @@ All service-specific CTL tools MUST support these verbs for applicable nouns:
 | `control` | Control loop | — |
 | `script` | Embedded scripts | — |
 | `ident` | System identification | — |
+| `pl` | KR260 PL devices of the worker process (process-wide, 4.10) | — |
 
 #### 4.3 Variable Commands (`mv`, `cv`, `dv`, `tv`, `sv`)
 
@@ -379,6 +380,80 @@ real sample, just not fed to the fit.
 The response carries `historyRevision`, which increments whenever existing sample indices
 shift (compaction, or replacing the round). Clients must discard any index-based cache and
 re-pull the whole round when it changes — incremental top-ups no longer line up.
+
+#### 4.10 PL Device Commands (`pl`)
+
+On the KR260 deployment, three PL devices serve the MPC of a worker process: the dynamic
+QP's kernel (`mpcqp_kernel`), the free prediction's IP (`mpcpred_kernel`) and the K⁻¹ /
+action-block IP (`mpckinv_kernel`), on the shared buffer `mpcqp_buf`. libmpcengine opens each
+at its first use and keeps it mapped; the deployment's unload guard unloads or swaps a PL
+application only while no process maps any of them. `pl` is how an operator makes a running
+worker let go of them, and take them back, without stopping KeelHost.
+
+**Scope: the whole worker process**, not only `<instance>`: every TaijiMPC instance of that
+KeelHost worker shares the three devices. The instance only names the worker to reach. Other
+processes are not affected. The commands can be called at any time: controlling, simulating
+or idle.
+
+```bash
+# Release the three devices and keep them released: waits for a PL job in progress,
+# closes (unmaps) every device; no device is probed again until `pl start`. Every cycle
+# meanwhile runs on the software fallbacks (dynamic QP: the software fixed-point kernel
+# with DynamicQpKernel=1, else SCS; prediction and action block: software; K^-1: Cholesky).
+mpcctrl <instance> pl stop
+
+# Back to unprobed: released, unavailable and disabled devices are probed at the next cycle,
+# the consecutive-timeout count is cleared (this also ends the "disabled after three timeouts"
+# state without restarting KeelHost). A device that is ready stays open.
+mpcctrl <instance> pl start
+
+# Read only
+mpcctrl <instance> pl status
+mpcctrl <instance> pl status --json
+```
+
+Each device reports `state` — `unprobed`, `ready`, `unavailable`, `disabled` or `released` —
+the library's `reason` (the device's description when ready, else why not), `coreVersion`
+(of the open device, 0 when none is open) and `consecutiveTimeouts`. `--json` writes
+`{"errcode":0,"errdesc":"","data":{"scope":"process","operation":"stop|start|status",
+"devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts"}, ...]}}`,
+with `coreVersion` as a hex string (`"0x4d51030320600c05"`: a 64-bit value does not fit a
+JSON number). `-q` prints nothing on success, `-v` names the RPC method. Each call also leaves
+one WARN line in the service log: instance, operation, result.
+
+Exit codes as in 1.2: an unknown verb or an extra argument is a usage error (1) found before
+connecting; 2 the instance cannot be reached; 3 the RPC failed (also a service without these
+methods: `ZVM_ERROR_INVALIDMETHOD`); 4 the RPC timed out.
+
+| CTL command | RPC method | Arguments | Reply |
+|-------------|-----------|-----------|-------|
+| `pl stop` | `stopPlDevices` | *(none)* | `PlDevicesReply` |
+| `pl start` | `startPlDevices` | *(none)* | `PlDevicesReply` |
+| `pl status` | `getPlDeviceStatus` | *(none)* | `PlDevicesReply` |
+
+`PlDevicesReply` (ZDL, `backend/include/zmpc/zmpc.ptl`): `astring scope` (always `"process"`),
+`astring operation`, `PlDeviceStatus devices[~]` in the order dynamic_qp, prediction, kinv;
+`PlDeviceStatus`: `astring device`, `astring uioName`, `astring state`, `astring reason`,
+`uint64 coreVersion`, `int32 consecutiveTimeouts`.
+
+Swapping the PL application of a running worker:
+
+```bash
+mpcctrl <instance> pl stop                                             # all three released
+sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --wait 10               # unload through the guard
+sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --ensure <app> --wait 10   # load the new application
+mpcctrl <instance> pl start                                            # probed at the next cycle
+mpcctrl <instance> pl status   # after a control cycle: the new application's devices ready, the others unavailable
+```
+
+`pl start` only allows the probe: a device shows `unprobed` until the next control cycle uses it, so
+look at `pl status` after at least one cycle. `pl stop` does not wait for a block that timed out
+and may still run on an IP; the guard looks again for about 3 s and refuses while an IP is busy, so
+an unload refused for a busy IP can simply be tried again a little later.
+
+Control does not stop: between `pl stop` and `pl start` every cycle has its answer from the
+software fallbacks. A forgotten `pl start` leaves the worker on the software (the target
+scale's QP takes about 300 ms on the A53); `pl status` and the log show it.
 
 ---
 
@@ -848,6 +923,7 @@ HOSTVM=192.168.1.100:22500 keelhostctl logs project1 --follow
 | `control` | 控制回路 | — |
 | `script` | 内嵌脚本 | — |
 | `ident` | 系统辨识 | — |
+| `pl` | KR260 的 PL 设备（整个 worker 进程，见 4.10） | — |
 
 #### 4.3 变量命令（`mv`、`cv`、`dv`、`tv`、`sv`）
 
@@ -1035,6 +1111,71 @@ NaN 或占位点来表示间隔——隔了多久由两侧真实时间戳说了�
 
 应答里的 `historyRevision` 在既有采样点下标发生平移时（压缩、整轮换数据）递增。客户端一旦
 发现它变了，必须丢弃所有按下标缓存的历史并重拉整轮——增量补拉的下标已经对不上账。
+
+#### 4.10 PL 设备命令（`pl`）
+
+KR260 部署上，一个 worker 进程的 MPC 用三个 PL 设备：动态 QP 核（`mpcqp_kernel`）、自由预测
+（`mpcpred_kernel`）、K⁻¹ / 动作块（`mpckinv_kernel`），共用缓冲 `mpcqp_buf`。libmpcengine
+在第一次使用时打开它们并一直映射着；部署的卸载守卫只在没有进程映射任何一个设备时才卸载或换
+PL 应用。`pl` 让运维在不停 KeelHost 的情况下，让运行中的 worker 放开这些设备、再收回来。
+
+**作用范围是整个 worker 进程**，不只是 `<实例>`：同一 KeelHost worker 的所有 TaijiMPC 实例
+共用这三个设备，实例只用来找到那个 worker。别的进程不受影响。任何时候都可以调：控制中、
+仿真中、空闲都行。
+
+```bash
+# 放开三个设备并保持放开：等正在跑的 PL 作业做完，关掉（解除映射）每个设备；`pl start` 之前
+# 不再探测。这期间每个周期走软件回退（动态 QP：DynamicQpKernel=1 时软件定点内核，否则 SCS；
+# 预测和动作块：软件；K⁻¹：Cholesky）。
+mpcctrl <实例> pl stop
+
+# 回到「未探测」：released、unavailable、disabled 的设备在下一个周期探测，连续超时计数清零
+# （也就解除了「连续三次超时后停用」，不用重启 KeelHost）。ready 的设备保持打开。
+mpcctrl <实例> pl start
+
+# 只读
+mpcctrl <实例> pl status
+mpcctrl <实例> pl status --json
+```
+
+每个设备给出 `state`（`unprobed`、`ready`、`unavailable`、`disabled`、`released`）、库的
+`reason`（ready 时是设备的描述，否则为什么不是）、`coreVersion`（打开着的设备的，没打开为 0）
+和 `consecutiveTimeouts`。`--json` 输出
+`{"errcode":0,"errdesc":"","data":{"scope":"process","operation":"stop|start|status",
+"devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts"}, ...]}}`，
+`coreVersion` 写成十六进制串（`"0x4d51030320600c05"`：64 位的值放不进 JSON 数字）。`-q`
+成功时不输出，`-v` 写出调用的 RPC 方法。每次调用还在服务日志里留一行 WARN：实例、操作、结果。
+
+退出码照 1.2：未知动词或多余参数是用法错（1），在连接之前查出；2 连不上实例；3 RPC 出错
+（不带这几个方法的旧服务也是：`ZVM_ERROR_INVALIDMETHOD`）；4 RPC 超时。
+
+| CTL 命令 | RPC 方法 | 参数 | 应答 |
+|---------|---------|------|------|
+| `pl stop` | `stopPlDevices` | *(无参数)* | `PlDevicesReply` |
+| `pl start` | `startPlDevices` | *(无参数)* | `PlDevicesReply` |
+| `pl status` | `getPlDeviceStatus` | *(无参数)* | `PlDevicesReply` |
+
+`PlDevicesReply`（ZDL，`backend/include/zmpc/zmpc.ptl`）：`astring scope`（恒为 `"process"`）、
+`astring operation`、`PlDeviceStatus devices[~]`（依次为 dynamic_qp、prediction、kinv）；
+`PlDeviceStatus`：`astring device`、`astring uioName`、`astring state`、`astring reason`、
+`uint64 coreVersion`、`int32 consecutiveTimeouts`。
+
+运行中给 worker 换 PL 应用：
+
+```bash
+mpcctrl <实例> pl stop                                                 # 三个都是 released
+sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --wait 10               # 经守卫卸载
+sudo /usr/local/sbin/mpcqp_unload_if_loaded.sh --ensure <应用> --wait 10   # 加载新应用
+mpcctrl <实例> pl start                                                # 下一个周期探测
+mpcctrl <实例> pl status   # 过一个控制周期之后：新应用有的设备 ready，没有的 unavailable
+```
+
+`pl start` 只是允许探测：设备要到下一个控制周期用到它时才探测，在那之前 `pl status` 显示
+`unprobed`，所以至少过一个周期再看。`pl stop` 不等超时之后还可能在 IP 上跑的块；守卫自己会
+再看约 3 s，IP 还忙就拒绝，因为 IP 忙被拒绝的卸载过一会再试即可。
+
+整个过程控制不断：`pl stop` 和 `pl start` 之间每个周期都由软件回退给出答案。忘了 `pl start`
+就一直跑在软件上（目标规模的 QP 在 A53 上约 300 ms），`pl status` 和日志能看出来。
 
 ---
 
@@ -1304,3 +1445,6 @@ CTL 命令到 ZVM RPC 方法的完整映射：
 | `ident cancel` | `identCancel` | `(int64 request_id=0)` — omit the argument to cancel whatever task is in flight (`request_id <= 0`) |
 | `ident import` | `importTestingHisData` | `(ImportTestingHisDataRequest req)` — CSV parsed client-side, uploaded in chunks |
 | `ident export` | `downloadProject` | `(unsigned mask)` — mask = Config\|TestingHisData; CSV written client-side |
+| `pl stop` | `stopPlDevices` | *(无参数)* — 应答 `PlDevicesReply`；作用于整个 worker 进程 |
+| `pl start` | `startPlDevices` | *(无参数)* — 应答 `PlDevicesReply` |
+| `pl status` | `getPlDeviceStatus` | *(无参数)* — 应答 `PlDevicesReply` |
