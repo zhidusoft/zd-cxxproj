@@ -183,6 +183,7 @@ All service-specific CTL tools MUST support these verbs for applicable nouns:
 | `script` | Embedded scripts | — |
 | `ident` | System identification | — |
 | `pl` | KR260 PL devices of the worker process (process-wide, 4.10) | — |
+| `timing` | Beat timing of the control and simulation loops (4.11) | — |
 
 #### 4.3 Variable Commands (`mv`, `cv`, `dv`, `tv`, `sv`)
 
@@ -300,7 +301,8 @@ mpcctrl <instance> control start --simulate
 # Stop control
 mpcctrl <instance> control stop
 
-# Query control status
+# Query control status (with a "PL devices" line: each device's state, since when one is
+# disabled and when it is retried; "pl" in --json)
 mpcctrl <instance> control status
 ```
 
@@ -414,9 +416,15 @@ mpcctrl <instance> pl status --json
 
 Each device reports `state` — `unprobed`, `ready`, `unavailable`, `disabled` or `released` —
 the library's `reason` (the device's description when ready, else why not), `coreVersion`
-(of the open device, 0 when none is open) and `consecutiveTimeouts`. `--json` writes
+(of the open device, 0 when none is open) and `consecutiveTimeouts`; since the process started,
+`requests`, `answered`, `timeouts`, `lateDone`, `disabledEvents` and `retries`; while disabled,
+`disabledSinceUnixMs` (ms since 1970-01-01 UTC) and `nextRetrySeconds` (-1 when there is no
+retry). The human output adds a line with the counts and, for a disabled device, "disabled since
+<UTC time>, retry in N s" or "no retry (pl start resumes it)". `--json` writes
 `{"errcode":0,"errdesc":"","data":{"scope":"process","operation":"stop|start|status",
-"devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts"}, ...]}}`,
+"devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts","requests",
+"answered","timeouts","lateDone","disabledEvents","retries","disabledSinceUnixMs",
+"nextRetrySeconds"}, ...]}}`,
 with `coreVersion` as a hex string (`"0x4d51030320600c05"`: a 64-bit value does not fit a
 JSON number). `-q` prints nothing on success, `-v` names the RPC method. Each call also leaves
 one WARN line in the service log: instance, operation, result.
@@ -434,7 +442,17 @@ methods: `ZVM_ERROR_INVALIDMETHOD`); 4 the RPC timed out.
 `PlDevicesReply` (ZDL, `backend/include/zmpc/zmpc.ptl`): `astring scope` (always `"process"`),
 `astring operation`, `PlDeviceStatus devices[~]` in the order dynamic_qp, prediction, kinv;
 `PlDeviceStatus`: `astring device`, `astring uioName`, `astring state`, `astring reason`,
-`uint64 coreVersion`, `int32 consecutiveTimeouts`.
+`uint64 coreVersion`, `int32 consecutiveTimeouts`, then (appended 2026-12; an older service
+sends zeros) `uint64 requests`, `uint64 answered`, `uint64 timeouts`, `uint64 lateDone`,
+`uint64 disabledEvents`, `uint64 retries`, `int64 disabledSinceUnixMs`, `double nextRetrySeconds`.
+
+**Retry after disabled** (KR260 deployment manual item 14): with `XOPTCON_MPC_PL_RETRY_SECONDS`
+set in `keelhost.xml` (the deployment uses 60; unset or 0: no retry), a device disabled after three
+timeouts in a row is probed again at its first use that many seconds later, on trial: one more
+timeout disables it again, so a failed retry costs one timeout bound and the cycle is still
+answered by the fallback. `pl start` still ends the disabled state at once. Every change of a
+device's state also goes into the instance log (disabled as ERROR, unavailable and back on the
+PL as WARN), once per worker process.
 
 Swapping the PL application of a running worker:
 
@@ -457,6 +475,39 @@ an unload refused for a busy IP can simply be tried again a little later.
 Control does not stop: between `pl stop` and `pl start` every cycle has its answer from the
 software fallbacks. A forgotten `pl start` leaves the worker on the software (the target
 scale's QP takes about 300 ms on the A53); `pl status` and the log show it.
+
+#### 4.11 Beat Timing (`timing`)
+
+The beat times of an instance's control loop, or of its simulation loop, without a measurement
+build (KR260 deployment manual item 9). Each loop keeps the last 1024 beats: the control thread
+writes one fixed-size record per beat (no allocation, no lock, no system call) and
+`timing status` computes the distribution on request.
+
+```bash
+mpcctrl <instance> timing status                    # control loop, every beat kept (at most 1024)
+mpcctrl <instance> timing status --simulate         # simulation loop
+mpcctrl <instance> timing status --last 100 --json  # the last 100 beats
+```
+
+Per beat: `beat` (the loop's whole beat: read, scripts, calculation, write, history), `step`
+(the controller step inside it), `calculation` (libmpcengine's `calculate()`), `dynamicSolve`
+(the dynamic QP, whoever answered) and `plKernel` (the ADMM kernel: PL sync and run, or the
+software kernel; only beats that went through ADMM). For each: `count`, `p50Ms`, `p99Ms`,
+`maxMs`, `meanMs`, percentiles by nearest rank (the ceil(p·n)-th smallest). Also who answered
+the dynamic QP (`admm_pl`, `admm_sw`, `scs`, `clarabel`, `other`, `none`), PL late completions
+and failed calculations. `--json` writes `{"errcode":0,"errdesc":"","data":{"loop",
+"capacity","totalBeats","beats","firstUnixMs","lastUnixMs","beat":{...},"step":{...},
+"calculation":{...},"dynamicSolve":{...},"plKernel":{...},"solvers":{...},"plLateDone",
+"calculationFailed"}}`. Once a minute the service also logs one summary line per loop that had
+beats (`[MPC] beat timing, control loop, ...`).
+
+Exit codes as for `pl`: an unknown verb, an extra argument or a negative `--last` is a usage error
+(1) found before connecting; 2 the instance cannot be reached; 3 the RPC failed (a service
+without the method: `ZVM_ERROR_INVALIDMETHOD`); 4 the RPC timed out.
+
+| CTL command | RPC method | Arguments | Reply |
+|-------------|-----------|-----------|-------|
+| `timing status [--simulate] [--last N]` | `getLoopTiming` | `LoopTimingRequest {byte simulate, uint32 lastBeats}` | `LoopTimingReply` |
 
 ---
 
@@ -927,6 +978,7 @@ HOSTVM=192.168.1.100:22500 keelhostctl logs project1 --follow
 | `script` | 内嵌脚本 | — |
 | `ident` | 系统辨识 | — |
 | `pl` | KR260 的 PL 设备（整个 worker 进程，见 4.10） | — |
+| `timing` | 控制循环、仿真循环的逐拍时间（见 4.11） | — |
 
 #### 4.3 变量命令（`mv`、`cv`、`dv`、`tv`、`sv`）
 
@@ -1039,7 +1091,7 @@ mpcctrl <实例> control start --simulate
 # 停止控制
 mpcctrl <实例> control stop
 
-# 查询控制状态
+# 查询控制状态（多一行「PL devices」：每个设备的状态、停用的时刻和下次重试；--json 里是 "pl"）
 mpcctrl <实例> control status
 ```
 
@@ -1143,9 +1195,14 @@ mpcctrl <实例> pl status --json
 
 每个设备给出 `state`（`unprobed`、`ready`、`unavailable`、`disabled`、`released`）、库的
 `reason`（ready 时是设备的描述，否则为什么不是）、`coreVersion`（打开着的设备的，没打开为 0）
-和 `consecutiveTimeouts`。`--json` 输出
+和 `consecutiveTimeouts`；进程起来以来的 `requests`、`answered`、`timeouts`、`lateDone`、
+`disabledEvents`、`retries`；停用着时的 `disabledSinceUnixMs`（1970-01-01 UTC 起的毫秒）和
+`nextRetrySeconds`（不重试为 -1）。人读的输出多一行计数；停用的设备写「disabled since <UTC 时刻>,
+retry in N s」或「no retry (pl start resumes it)」。`--json` 输出
 `{"errcode":0,"errdesc":"","data":{"scope":"process","operation":"stop|start|status",
-"devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts"}, ...]}}`，
+"devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts","requests",
+"answered","timeouts","lateDone","disabledEvents","retries","disabledSinceUnixMs",
+"nextRetrySeconds"}, ...]}}`，
 `coreVersion` 写成十六进制串（`"0x4d51030320600c05"`：64 位的值放不进 JSON 数字）。`-q`
 成功时不输出，`-v` 写出调用的 RPC 方法。每次调用还在服务日志里留一行 WARN：实例、操作、结果。
 
@@ -1161,7 +1218,15 @@ mpcctrl <实例> pl status --json
 `PlDevicesReply`（ZDL，`backend/include/zmpc/zmpc.ptl`）：`astring scope`（恒为 `"process"`）、
 `astring operation`、`PlDeviceStatus devices[~]`（依次为 dynamic_qp、prediction、kinv）；
 `PlDeviceStatus`：`astring device`、`astring uioName`、`astring state`、`astring reason`、
-`uint64 coreVersion`、`int32 consecutiveTimeouts`。
+`uint64 coreVersion`、`int32 consecutiveTimeouts`，以及（2026-12 追加；旧服务发来的是 0）
+`uint64 requests`、`uint64 answered`、`uint64 timeouts`、`uint64 lateDone`、
+`uint64 disabledEvents`、`uint64 retries`、`int64 disabledSinceUnixMs`、`double nextRetrySeconds`。
+
+**停用后定时重试**（KR260 部署手册第 14 项）：`keelhost.xml` 里设了 `XOPTCON_MPC_PL_RETRY_SECONDS`
+（部署用 60；不设或 0 不重试）时，连续三次超时被停用的设备，过这么多秒以后第一次用到它时重试，
+只给一次机会：再超时一次就又停用，所以一次失败的重试只多一个超时界，那一拍照样由回退给出答案。
+`pl start` 照旧随时解除停用。设备的每次状态变化也写进实例日志（停用记 ERROR，不可用、回到 PL
+记 WARN），整个 worker 进程只记一遍。
 
 运行中给 worker 换 PL 应用：
 
@@ -1181,6 +1246,35 @@ QP 核和预测 IP 每个周期都用，所以至少过一个周期再看。K^-1
 
 整个过程控制不断：`pl stop` 和 `pl start` 之间每个周期都由软件回退给出答案。忘了 `pl start`
 就一直跑在软件上（目标规模的 QP 在 A53 上约 300 ms），`pl status` 和日志能看出来。
+
+#### 4.11 逐拍时间（`timing`）
+
+不用测量构建就能看实例的控制循环（或仿真循环）的逐拍时间（KR260 部署手册第 9 项）。每个循环留
+最近 1024 拍：控制线程每拍写一条定长记录（不分配内存、不加锁、不进内核），`timing status` 按需
+算分布。
+
+```bash
+mpcctrl <实例> timing status                    # 在线控制的循环，留存的全部（至多 1024 拍）
+mpcctrl <实例> timing status --simulate         # 仿真的循环
+mpcctrl <实例> timing status --last 100 --json  # 最近 100 拍
+```
+
+每拍的量：`beat`（循环的一拍：读数、脚本、计算、写出、记历史）、`step`（其中控制器这一步）、
+`calculation`（libmpcengine 的 `calculate()`）、`dynamicSolve`（动态层 QP，不论谁回答）、
+`plKernel`（ADMM 内核：PL 的同步和运行，或软件内核；只算走 ADMM 的拍）。每个量给 `count`、
+`p50Ms`、`p99Ms`、`maxMs`、`meanMs`，百分位按最近秩（第 ceil(p·n) 小的值）。另有动态层 QP 由谁
+回答的拍数（`admm_pl`、`admm_sw`、`scs`、`clarabel`、`other`、`none`）、PL 晚到完成和计算出错的
+拍数。`--json` 输出 `{"errcode":0,"errdesc":"","data":{"loop","capacity","totalBeats","beats",
+"firstUnixMs","lastUnixMs","beat":{...},"step":{...},"calculation":{...},"dynamicSolve":{...},
+"plKernel":{...},"solvers":{...},"plLateDone","calculationFailed"}}`。服务每分钟还为每个有新拍的
+循环记一行摘要（`[MPC] beat timing, control loop, ...`）。
+
+退出码同 `pl`：未知动词、多余参数、`--last` 是负数是用法错（1），在连接之前查出；2 连不上实例；
+3 RPC 出错（没有这个方法的旧服务：`ZVM_ERROR_INVALIDMETHOD`）；4 RPC 超时。
+
+| CTL 命令 | RPC 方法 | 参数 | 应答 |
+|---------|---------|------|------|
+| `timing status [--simulate] [--last N]` | `getLoopTiming` | `LoopTimingRequest {byte simulate, uint32 lastBeats}` | `LoopTimingReply` |
 
 ---
 
@@ -1453,3 +1547,4 @@ CTL 命令到 ZVM RPC 方法的完整映射：
 | `pl stop` | `stopPlDevices` | *(无参数)* — 应答 `PlDevicesReply`；作用于整个 worker 进程 |
 | `pl start` | `startPlDevices` | *(无参数)* — 应答 `PlDevicesReply` |
 | `pl status` | `getPlDeviceStatus` | *(无参数)* — 应答 `PlDevicesReply` |
+| `timing status [--simulate] [--last N]` | `getLoopTiming` | `(LoopTimingRequest req)` — 应答 `LoopTimingReply` |
