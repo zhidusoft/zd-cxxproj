@@ -96,7 +96,7 @@ See `CTL_CLI_GUIDE.md` for the complete guide (bilingual EN/ZH), including:
 - Implementation skeleton for new CTL tools
 
 ### Quick Reference
-- Host address: `KEELHOST=ip:port` env var (default port 22500; setting only legacy `HOSTVM` exits with a migration error) or `--host ip:port`
+- Host address: `KEELHOST=ip:port` env var (default port 22500) or `--host ip:port`. Under `keelcontrol/KeelHost#75`, CTL tools MUST NOT silently fall back to legacy `HOSTVM` and MUST exit with a migration error when only `HOSTVM` is set (`keelhostctl` via `KeelHost#98`, `mpcctrl`, and `rtoctl` already enforce this; remaining Layer 2 CLIs—`keelsimctl`, `fgwctrl`, `frontsensorctrl`, `keeltaskctl`, `keeltracectl`, `identcli`—follow in subsequent `#75` batches)
 - Command structure: `<toolname> <instance> <noun> <verb> [args...] [--flags]`
 - Common verbs: `list`, `get`, `add`, `set`, `del`, `swap`, `clear`, `start`, `stop`, `status`, `exec`
 - Tool binary naming: `<libname>ctl` (drop "lib" prefix) — e.g. `mpcctrl`, `pbcctrl`
