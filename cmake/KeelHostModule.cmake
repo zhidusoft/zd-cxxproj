@@ -1,5 +1,5 @@
 # ***************************************************************
-#  KeelHostModule.cmake  -  building a HostVM (KeelHost) module plugin (ymwang78/HostVM#43)
+#  KeelHostModule.cmake  -  building a KeelHost module plugin (ymwang78/HostVM#43)
 # ***************************************************************
 # keelhost_add_module(<target>
 #     NAME <Name>                  the module's name, and its directory under modules/
@@ -25,7 +25,7 @@
 # Symbols are hidden by default, those of the static libraries it links included; the plugin
 # exports khost_module_entry only (KHOST_MODULE_DEFINE).
 # On Linux it finds the shared libraries it needs (libidh, libzcepy ...) by its own RUNPATH, since
-# hostvm.bin's does not apply to what a worker loads with dlopen: its own directory, the host's
+# keelhost.bin's does not apply to what a worker loads with dlopen: its own directory, the host's
 # directory two levels up (bin/<arch>/, where Docker and the Debian package put them) and
 # lib/<arch>/ of the workspace, relative to the installed plugin and absolute in the build tree.
 # ***************************************************************

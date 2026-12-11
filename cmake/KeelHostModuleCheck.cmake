@@ -1,5 +1,5 @@
 # ***************************************************************
-#  KeelHostModuleCheck.cmake  -  a HostVM module plugin carries no second copy of a global-state
+#  KeelHostModuleCheck.cmake  -  a KeelHost module plugin carries no second copy of a global-state
 #  library (ymwang78/HostVM#43)
 # ***************************************************************
 # cmake -DMODULE=<plugin.so> -P KeelHostModuleCheck.cmake

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Builds a HostVM (KeelHost) module plugin with MSBuild, the Windows counterpart of
+  Builds a KeelHost module plugin with MSBuild, the Windows counterpart of
   keelhost_add_module() in cmake/KeelHostModule.cmake (ymwang78/HostVM#43).
 
   A module's *_module.vcxproj
@@ -22,16 +22,16 @@
   - names the DLL kh_<name>.dll (<name> in lower case) and builds it into
     bin\<Platform>\<Configuration>\modules\<Name>\ of the solution;
   - writes module.xml next to it from the same properties, so that the two cannot disagree;
-  - in Release, copies them, and KeelHostModuleFiles, into bin\<Platform>\HostVM\modules\<Name>\,
-    where the HostVM.exe that hostvm.vcxproj stages there looks for them; other configurations
-    stay in their own bin\<Platform>\<Configuration>\modules\, next to their own HostVM.exe and
+  - in Release, copies them, and KeelHostModuleFiles, into bin\<Platform>\KeelHost\modules\<Name>\,
+    where the KeelHost.exe that hostvm.vcxproj stages there looks for them; other configurations
+    stay in their own bin\<Platform>\<Configuration>\modules\, next to their own KeelHost.exe and
     zce.dll, since a plugin must use the CRT of the zce.dll it is loaded with.
   The plugin links zce.lib and defines ZCE_DLL through zce_dll.props, as every project does there.
 -->
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <KeelHostModuleDllName>kh_$(KeelHostModuleName.ToLowerInvariant())</KeelHostModuleDllName>
-    <KeelHostModuleHostDir>$(SolutionDir)bin\$(Platform)\HostVM\modules\$(KeelHostModuleName)\</KeelHostModuleHostDir>
+    <KeelHostModuleHostDir>$(SolutionDir)bin\$(Platform)\KeelHost\modules\$(KeelHostModuleName)\</KeelHostModuleHostDir>
   </PropertyGroup>
 
   <Target Name="KeelHostModuleCheck" BeforeTargets="PrepareForBuild">

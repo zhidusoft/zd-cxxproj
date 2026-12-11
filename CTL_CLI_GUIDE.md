@@ -16,12 +16,18 @@ All `*ctl` command-line tools in this project follow a **two-layer CLI design**:
 | **Layer 1** | `keelhostctl` | Host-level: enumerate and manage all VM instances running on a remote host |
 | **Layer 2** | `mpcctrl`, `frontsensorctrl`, `pbcctrl`, … | Service-level: operate one specific VM instance of that service type |
 
-Both layers communicate via the **ZCE ZVM RPC** framework (`zce::zvm::VirtualMachineStub`). The host is addressed through the `KEELHOST` environment variable (`HOSTVM` is still accepted) or the `--host` flag.
+Both layers communicate via the **ZCE ZVM RPC** framework (`zce::zvm::VirtualMachineStub`). The host is addressed through the `KEELHOST` environment variable or the `--host` flag.
 
-> HostVM is now **KeelHost** (ymwang78/KeelHost#48). The Layer 1 tool is `keelhostctl` and the address
-> variable `KEELHOST` (ymwang78/KeelHost#49: KeelHost#57, and the PRs of the Layer 2 tools).
-> `hostctrl` stays as the same program under its old name, and every tool still reads `HOSTVM`
-> when `KEELHOST` is not set. A tool built before those PRs is `hostctrl` and reads `HOSTVM` only.
+> HostVM was renamed to **KeelHost** (ymwang78/KeelHost#48), and legacy compatibility removal is
+> tracked in keelcontrol/KeelHost#75. Under the unified CLI convention, the Layer 1 tool is
+> `keelhostctl` (`hostctrl` removed in `keelcontrol/KeelHost#98`), the host address variable is
+> `KEELHOST`, and tools MUST NOT silently fall back to legacy `HOSTVM`—when only `HOSTVM` is set
+> (without `KEELHOST` or `--host`), they MUST exit with a migration error.
+>
+> **Rollout status**: `keelhostctl` (with `keelcontrol/KeelHost#98`), `mpcctrl`, and `rtoctl` already
+> enforce this error. The remaining Layer 2 module CLIs (`frontsensorctrl`, `keeltaskctl`, `fgwctrl`,
+> `identcli`, `keeltracectl`, `keelsimctl`) still fall back to `HOSTVM` on their current default
+> branches until their follow-up `#75` batches land.
 
 ---
 
@@ -30,13 +36,13 @@ Both layers communicate via the **ZCE ZVM RPC** framework (`zce::zvm::VirtualMac
 #### 1.1 Host Address
 
 ```
-KEELHOST=<ip>:<port>        # Environment variable (preferred); HOSTVM=<ip>:<port> is still read
+KEELHOST=<ip>:<port>        # Environment variable (spec: MUST reject legacy HOSTVM-only with a migration error; enforced by keelhostctl / mpcctrl / rtoctl, other Layer 2 CLIs migrating under #75)
 --host <ip>:<port>           # CLI flag (overrides env)
 ```
 
 - Default port when omitted: **22500**
-- IPv6: `HOSTVM=[::1]:22500`
-- Local pipe (same machine, no network): `HOSTVM=pipe://zvm-main`
+- IPv6: `KEELHOST=[::1]:22500`
+- Local pipe (same machine, no network): `KEELHOST=pipe://zvm-main`
 
 #### 1.2 Exit Codes
 
@@ -60,7 +66,7 @@ KEELHOST=<ip>:<port>        # Environment variable (preferred); HOSTVM=<ip>:<por
 #### 1.4 Shared Flags (every tool, every command)
 
 ```
---host <ip:port>      Host address (overrides KEELHOST / HOSTVM env)
+--host <ip:port>      Host address (overrides KEELHOST env)
 --timeout <ms>        RPC timeout in milliseconds (default: 5000)
 --json                Machine-readable JSON output
 -q, --quiet           Suppress normal output
@@ -99,19 +105,19 @@ keelhostctl [--host ip:port] <command> [args...]
 
 ```bash
 # List all VMs on default host
-HOSTVM=192.168.1.100:22500 keelhostctl list
+KEELHOST=192.168.1.100:22500 keelhostctl list
 
 # List only MPC-type VMs
-HOSTVM=192.168.1.100:22500 keelhostctl list --type TaijiMPC
+KEELHOST=192.168.1.100:22500 keelhostctl list --type TaijiMPC
 
 # Boot an MPC instance named "project1"
-HOSTVM=192.168.1.100:22500 keelhostctl boot TaijiMPC project1 --path /data/mpc/project1
+KEELHOST=192.168.1.100:22500 keelhostctl boot TaijiMPC project1 --path /data/mpc/project1
 
 # Stop instance "project1" gracefully
-HOSTVM=192.168.1.100:22500 keelhostctl stop project1
+KEELHOST=192.168.1.100:22500 keelhostctl stop project1
 
 # Follow logs in real time
-HOSTVM=192.168.1.100:22500 keelhostctl logs project1 --follow
+KEELHOST=192.168.1.100:22500 keelhostctl logs project1 --follow
 ```
 
 #### 2.4 `list` Output Format
@@ -130,7 +136,7 @@ ident_svc     ZIdent      running     192.168.1.100:22502   10m 5s
 #### 3.1 General Synopsis
 
 ```
-[HOSTVM=ip:port] <toolname> <instance> <noun> <verb> [positional-args...] [flags...]
+[KEELHOST=ip:port] <toolname> <instance> <noun> <verb> [positional-args...] [flags...]
 ```
 
 - **`<instance>`**: VM instance name or ID (as shown in `keelhostctl list`)
@@ -164,7 +170,7 @@ All service-specific CTL tools MUST support these verbs for applicable nouns:
 #### 4.1 Synopsis
 
 ```
-[HOSTVM=ip:port] mpcctrl <instance> <noun> <verb> [args...] [flags...]
+[KEELHOST=ip:port] mpcctrl <instance> <noun> <verb> [args...] [flags...]
 ```
 
 #### 4.2 Noun Catalog
@@ -474,10 +480,10 @@ history export, and the three Python script hooks.
 #### 5.1 Synopsis
 
 ```
-[HOSTVM=ip:port] frontsensorctrl <instance> <noun> <verb> [args...] [flags...]
+[KEELHOST=ip:port] frontsensorctrl <instance> <noun> <verb> [args...] [flags...]
 ```
 
-`<instance>` is the `vmname` from `hostvm.xml`. Instance ports live in **22610–22699**
+`<instance>` is the `vmname` from `keelhost.xml`. Instance ports live in **22610–22699**
 (clear of the MPC range 22520–22599) and are discovered automatically via `listVM`.
 
 #### 5.2 Noun Catalog
@@ -649,7 +655,7 @@ xxxctrl/
 int main(int argc, char** argv) {
     // 1. Parse global flags (--host, --timeout, --json, -v)
     //    Then dispatch: argv[1] = instance, argv[2] = noun, argv[3] = verb
-    std::string host = resolveHost(argc, argv);   // HOSTVM env or --host
+    std::string host = resolveHost(argc, argv);   // KEELHOST env or --host
     std::string instance = argv[1];
     std::string noun     = argv[2];
     std::string verb     = argv[3];
@@ -742,7 +748,7 @@ namespace ctl_output {
 | Noun names | lowercase, no hyphens | `mv`, `cv`, `model`, `project` |
 | Verb names | lowercase, no hyphens | `list`, `add`, `set`, `del`, `start`, `stop` |
 | Flag names | `--kebab-case` | `--dry-run`, `--follow` |
-| Env variable | `KEELHOST` (shared across all tools; `HOSTVM` still read) | `KEELHOST=10.0.0.1:22500` |
+| Env variable | `KEELHOST` (shared convention; new/migrated tools MUST reject `HOSTVM`-only with an error — implemented in `keelhostctl` / `mpcctrl` / `rtoctl`; remaining Layer 2 CLIs migrating under `#75`) | `KEELHOST=10.0.0.1:22500` |
 
 ---
 
@@ -770,11 +776,16 @@ namespace ctl_output {
 | **第一层** | `keelhostctl` | 主机层：枚举和管理远程主机上运行的所有 VM 实例 |
 | **第二层** | `mpcctrl`、`frontsensorctrl`、`pbcctrl` 等 | 服务层：对该服务类型的某个具体 VM 实例进行操作 |
 
-两层均通过 **ZCE ZVM RPC** 框架（`zce::zvm::VirtualMachineStub`）通信。主机地址通过环境变量 `KEELHOST`（`HOSTVM` 继续认）或 `--host` 参数指定。
+两层均通过 **ZCE ZVM RPC** 框架（`zce::zvm::VirtualMachineStub`）通信。主机地址通过环境变量 `KEELHOST` 或 `--host` 参数指定。
 
-> HostVM 已改名 **KeelHost**（ymwang78/KeelHost#48）。第一层工具叫 `keelhostctl`、地址变量叫 `KEELHOST`
-> （ymwang78/KeelHost#49：KeelHost#57 与各第二层工具的 PR）。`hostctrl` 作为同一个程序的旧名保留，
-> 没设 `KEELHOST` 时各工具仍读 `HOSTVM`。这些 PR 之前编出来的工具是 `hostctrl`，只认 `HOSTVM`。
+> HostVM 已改名 **KeelHost**（ymwang78/KeelHost#48），旧名兼容移除由 keelcontrol/KeelHost#75 统筹推进。
+> 按统一 CLI 规范：第一层工具仅提供 `keelhostctl`（`hostctrl` 别名随 `keelcontrol/KeelHost#98` 移除），
+> 主机地址环境变量为 `KEELHOST`；工具**禁止静默回退**读取 `HOSTVM`，仅设置旧环境变量 `HOSTVM`
+> （未设置 `KEELHOST` 且未传 `--host`）时必须明确报错退出并提示迁移至 `KEELHOST`。
+>
+> **落地现状**：`keelhostctl`（随 `keelcontrol/KeelHost#98`）、`mpcctrl`、`rtoctl` 已实现该报错；
+> 其余第二层模块 CLI（`frontsensorctrl`、`keeltaskctl`、`fgwctrl`、`identcli`、`keeltracectl`、
+> `keelsimctl`）在各自仓库的 `#75` 后续批次合入前仍会回退读取 `HOSTVM`。
 
 ---
 
@@ -783,13 +794,13 @@ namespace ctl_output {
 #### 1.1 主机地址
 
 ```
-KEELHOST=<ip>:<port>        # 环境变量（推荐方式）；HOSTVM=<ip>:<port> 继续认
+KEELHOST=<ip>:<port>        # 环境变量（规范要求仅设 HOSTVM 时报错退出并提示迁移；keelhostctl/mpcctrl/rtoctl 已落地，其余二层 CLI 随 #75 后续批次跟进）
 --host <ip>:<port>           # CLI 参数（覆盖环境变量）
 ```
 
 - 省略端口时默认使用 **22500**
-- IPv6：`HOSTVM=[::1]:22500`
-- 本机命名管道（无网络）：`HOSTVM=pipe://zvm-main`
+- IPv6：`KEELHOST=[::1]:22500`
+- 本机命名管道（无网络）：`KEELHOST=pipe://zvm-main`
 
 #### 1.2 退出码
 
@@ -813,7 +824,7 @@ KEELHOST=<ip>:<port>        # 环境变量（推荐方式）；HOSTVM=<ip>:<port
 #### 1.4 所有工具通用参数
 
 ```
---host <ip:port>      主机地址（覆盖 KEELHOST / HOSTVM 环境变量）
+--host <ip:port>      主机地址（覆盖 KEELHOST 环境变量）
 --timeout <ms>        RPC 超时时间，单位毫秒（默认 5000）
 --json                机器可读的 JSON 输出
 -q, --quiet           抑制正常输出
@@ -852,19 +863,19 @@ keelhostctl [--host ip:port] <command> [args...]
 
 ```bash
 # 列出默认主机上的所有 VM
-HOSTVM=192.168.1.100:22500 keelhostctl list
+KEELHOST=192.168.1.100:22500 keelhostctl list
 
 # 只列出 MPC 类型的 VM
-HOSTVM=192.168.1.100:22500 keelhostctl list --type TaijiMPC
+KEELHOST=192.168.1.100:22500 keelhostctl list --type TaijiMPC
 
 # 启动名为 "project1" 的 MPC 实例
-HOSTVM=192.168.1.100:22500 keelhostctl boot TaijiMPC project1 --path /data/mpc/project1
+KEELHOST=192.168.1.100:22500 keelhostctl boot TaijiMPC project1 --path /data/mpc/project1
 
 # 优雅停止 "project1"
-HOSTVM=192.168.1.100:22500 keelhostctl stop project1
+KEELHOST=192.168.1.100:22500 keelhostctl stop project1
 
 # 实时跟踪日志
-HOSTVM=192.168.1.100:22500 keelhostctl logs project1 --follow
+KEELHOST=192.168.1.100:22500 keelhostctl logs project1 --follow
 ```
 
 ---
@@ -874,7 +885,7 @@ HOSTVM=192.168.1.100:22500 keelhostctl logs project1 --follow
 #### 3.1 通用语法
 
 ```
-[HOSTVM=ip:port] <工具名> <实例> <名词> <动词> [位置参数...] [选项...]
+[KEELHOST=ip:port] <工具名> <实例> <名词> <动词> [位置参数...] [选项...]
 ```
 
 - **`<实例>`**：VM 实例名称或 ID（见 `keelhostctl list` 输出）
@@ -908,7 +919,7 @@ HOSTVM=192.168.1.100:22500 keelhostctl logs project1 --follow
 #### 4.1 语法
 
 ```
-[HOSTVM=ip:port] mpcctrl <实例> <名词> <动词> [参数...] [选项...]
+[KEELHOST=ip:port] mpcctrl <实例> <名词> <动词> [参数...] [选项...]
 ```
 
 #### 4.2 名词目录
@@ -1197,10 +1208,10 @@ QP 核和预测 IP 每个周期都用，所以至少过一个周期再看。K^-1
 #### 5.1 语法
 
 ```
-[HOSTVM=ip:port] frontsensorctrl <实例名> <名词> <动词> [参数...] [选项...]
+[KEELHOST=ip:port] frontsensorctrl <实例名> <名词> <动词> [参数...] [选项...]
 ```
 
-`<实例名>` 就是 `hostvm.xml` 里的 `vmname`。实例端口在 **22610–22699**（避开 MPC 的
+`<实例名>` 就是 `keelhost.xml` 里的 `vmname`。实例端口在 **22610–22699**（避开 MPC 的
 22520–22599），由 `listVM` 自动发现，不用手填。
 
 #### 5.2 名词目录
@@ -1400,7 +1411,7 @@ int cmdMv(XxxCtlClient& client, const std::string& verb,
 | 名词 | 全小写，无连字符 | `mv`、`cv`、`model`、`project` |
 | 动词 | 全小写，无连字符 | `list`、`add`、`set`、`del`、`start`、`stop` |
 | 选项 | `--kebab-case` | `--dry-run`、`--follow` |
-| 环境变量 | `KEELHOST`（所有工具共用；`HOSTVM` 继续认） | `KEELHOST=10.0.0.1:22500` |
+| 环境变量 | `KEELHOST`（统一规范：禁止静默回退 `HOSTVM`，仅设 `HOSTVM` 必须报错退出；`keelhostctl`/`mpcctrl`/`rtoctl` 已实现，其余二层 CLI 随 `#75` 后续批次跟进） | `KEELHOST=10.0.0.1:22500` |
 
 ---
 
@@ -1444,7 +1455,7 @@ CTL 命令到 ZVM RPC 方法的完整映射：
 | `script set` | `setScript` | `(string name, string content)` |
 | `script exec` | `executeScript` | `(bool=false, string name)` |
 | `script exec --dry-run` | `executeScript` | `(bool=true, string name)` |
-| `ident online` | `onlineIdent` | `(bool estimate_delay=false, bool use_expectation=true, int timeout_ms, bool export_file=false)` — the two leading bools exist only for wire compatibility with older HostVM; current HostVM reads `delayCalculationMethod` / `idTestingFlag` from the project. `--estimate-delay` / `--no-expectation` therefore only affect legacy servers |
+| `ident online` | `onlineIdent` | `(bool estimate_delay=false, bool use_expectation=true, int timeout_ms, bool export_file=false)` — the two leading bools exist only for wire compatibility with older HostVM; current KeelHost reads `delayCalculationMethod` / `idTestingFlag` from the project. `--estimate-delay` / `--no-expectation` therefore only affect legacy servers |
 | `ident delay` | `estDelayon` | `(int timeout_ms)` |
 | `ident design` | `testDesign` | `(int timeout_ms)` |
 | `ident cancel` | `identCancel` | `(int64 request_id=0)` — omit the argument to cancel whatever task is in flight (`request_id <= 0`) |

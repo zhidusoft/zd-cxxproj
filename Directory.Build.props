@@ -15,8 +15,7 @@
   and in Visual Studio alike. Every other solution keeps the static libzce.
 
   The test is on $(SolutionName), so renaming the solution turns the switch off: the projects then
-  link the static libzce and HostVM stops on its HostVMNeedsZceDll check. HostVM.sln, the name
-  before KeelHost (ymwang78/KeelHost#49), is still taken, for older checkouts and branches.
+  link the static libzce and KeelHost stops on its HostVMNeedsZceDll check.
 
   The solution builds the DLLs it links itself: libzce's libzce-dll.vcxproj (zce.dll) and
   libzcepy-dll.vcxproj (zcepy.dll), into its bin\<Platform>\<Configuration>\.
@@ -27,7 +26,7 @@
   </PropertyGroup>
   <Import Project="$(_CxxprojParentBuildProps)" Condition="Exists('$(_CxxprojParentBuildProps)')" />
 
-  <PropertyGroup Condition="('$(SolutionName)'=='KeelHost' or '$(SolutionName)'=='HostVM') and '$(ForceImportAfterCppTargets)'==''">
+  <PropertyGroup Condition="'$(SolutionName)'=='KeelHost' and '$(ForceImportAfterCppTargets)'==''">
     <ForceImportAfterCppTargets>$(MSBuildThisFileDirectory)msbuild\zce_dll.props</ForceImportAfterCppTargets>
   </PropertyGroup>
 </Project>

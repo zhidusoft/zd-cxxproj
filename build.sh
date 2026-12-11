@@ -86,16 +86,17 @@ build_module() {
 # 按顺序构建
 # -----------------------------------------
 build_module libsrc/libzce -DBUILD_TESTS=ON
-# libzce.so / libzcepy.so (ymwang78/HostVM#42), which HostVM links; libzce.a stays for the
+# libzce.so / libzcepy.so (ymwang78/HostVM#42), which KeelHost links; libzce.a stays for the
 # programs that link it statically
 build_module_dir libsrc/libzce .build-shared -DBUILD_SHARED_LIBS=ON
 # KeelHost needs the shared libzce alone (ymwang78/KeelHost#47): keelhost.bin is the core, and every
 # module below is a plugin of its own in bin/<arch>/modules/<Name>. Neither waits for the other; a
 # module built later is loaded by the next instance that starts.
-# KeelHost (HostVM until ymwang78/KeelHost#48) is hosts/KeelHost; a workspace that has not been moved
-# yet still has hosts/HostVM (migrate_keelhost_dir.sh moves it and leaves hosts/HostVM as a link).
 KEELHOST_DIR=hosts/KeelHost
-[[ -d "$CXXPROJ_PATH/$KEELHOST_DIR" ]] || KEELHOST_DIR=hosts/HostVM
+if [[ ! -d "$CXXPROJ_PATH/$KEELHOST_DIR" ]]; then
+    echo "ERROR: $CXXPROJ_PATH/$KEELHOST_DIR not found (hosts/HostVM fallback was removed; move the checkout to hosts/KeelHost)." >&2
+    exit 1
+fi
 build_module "$KEELHOST_DIR"
 build_module libsrc/libzdl -DBUILD_TESTS=ON
 build_module libsrc/libidh -DUSE_CUSTOM_STATIC_LIBS=OFF -DBUILD_TESTS=ON
@@ -107,7 +108,7 @@ build_module modules/TaijiMPC -DBUILD_TESTS=ON -DENABLE_PYTHON_BINDING=ON
 build_module modules/fgw -DFGW_BUILD_TESTS=OFF
 # KeelBase (checked out as modules/KeelBase; named modules/tdb before 2026-11-09) on the shared
 # libzce (ymwang78/HostVM#45): its plugin bin/<arch>/modules/KeelBase, which carries
-# libxds_client.so for FrontSensor and KeelTrace, so it comes before them. HostVM no longer builds it.
+# libxds_client.so for FrontSensor and KeelTrace, so it comes before them. KeelHost no longer builds it.
 ZCE_SHARED_LIB="$CXXPROJ_PATH/lib/linux_$(uname -m)/libzce.so"
 # Its own install rules (libtdb.a, kbase_api.h) go to a private prefix; the plugin installs into
 # bin/<arch>/modules/KeelBase by itself.
@@ -128,4 +129,4 @@ build_module modules/KeelTask
 build_module tools/zGen
 
 #cd $KEELHOST_DIR/dist/debian
-#./x_package.sh hostvm
+#./x_package.sh keelhost
