@@ -19,15 +19,13 @@ All `*ctl` command-line tools in this project follow a **two-layer CLI design**:
 Both layers communicate via the **ZCE ZVM RPC** framework (`zce::zvm::VirtualMachineStub`). The host is addressed through the `KEELHOST` environment variable or the `--host` flag.
 
 > HostVM was renamed to **KeelHost** (ymwang78/KeelHost#48), and legacy compatibility removal is
-> tracked in keelcontrol/KeelHost#75. Under the unified CLI convention, the Layer 1 tool is
+> tracked in `keelcontrol/KeelHost#75`. Under the unified CLI convention, the Layer 1 tool is
 > `keelhostctl` (`hostctrl` removed in `keelcontrol/KeelHost#98`), the host address variable is
-> `KEELHOST`, and tools MUST NOT silently fall back to legacy `HOSTVM`—when only `HOSTVM` is set
-> (without `KEELHOST` or `--host`), they MUST exit with a migration error.
+> `KEELHOST`, and all tools MUST NOT silently fall back to legacy `HOSTVM`—when only `HOSTVM` is
+> set (without `KEELHOST` or `--host`), they MUST exit with a migration error.
 >
-> **Rollout status**: `keelhostctl` (with `keelcontrol/KeelHost#98`), `mpcctrl`, and `rtoctl` already
-> enforce this error. The remaining Layer 2 module CLIs (`frontsensorctrl`, `keeltaskctl`, `fgwctrl`,
-> `identcli`, `keeltracectl`, `keelsimctl`) still fall back to `HOSTVM` on their current default
-> branches until their follow-up `#75` batches land.
+> **Rollout status**: Complete on `main` across all 9 CLI tools (`keelhostctl`, `mpcctrl`, `rtoctl`,
+> `fgwctrl`, `frontsensorctrl`, `keeltaskctl`, `keeltracectl`, `identcli`, `keelsimctl`).
 
 ---
 
@@ -36,7 +34,7 @@ Both layers communicate via the **ZCE ZVM RPC** framework (`zce::zvm::VirtualMac
 #### 1.1 Host Address
 
 ```
-KEELHOST=<ip>:<port>        # Environment variable (spec: MUST reject legacy HOSTVM-only with a migration error; enforced by keelhostctl / mpcctrl / rtoctl, other Layer 2 CLIs migrating under #75)
+KEELHOST=<ip>:<port>        # Environment variable (keelcontrol/KeelHost#75: all tools MUST reject HOSTVM-only with a migration error; landed on main for all 9 CLIs)
 --host <ip>:<port>           # CLI flag (overrides env)
 ```
 
@@ -748,7 +746,7 @@ namespace ctl_output {
 | Noun names | lowercase, no hyphens | `mv`, `cv`, `model`, `project` |
 | Verb names | lowercase, no hyphens | `list`, `add`, `set`, `del`, `start`, `stop` |
 | Flag names | `--kebab-case` | `--dry-run`, `--follow` |
-| Env variable | `KEELHOST` (shared convention; new/migrated tools MUST reject `HOSTVM`-only with an error — implemented in `keelhostctl` / `mpcctrl` / `rtoctl`; remaining Layer 2 CLIs migrating under `#75`) | `KEELHOST=10.0.0.1:22500` |
+| Env variable | `KEELHOST` (unified convention under `keelcontrol/KeelHost#75`: all tools MUST NOT fall back to `HOSTVM` and MUST exit with an error when only `HOSTVM` is set; landed on `main` for all 9 CLIs) | `KEELHOST=10.0.0.1:22500` |
 
 ---
 
@@ -778,14 +776,13 @@ namespace ctl_output {
 
 两层均通过 **ZCE ZVM RPC** 框架（`zce::zvm::VirtualMachineStub`）通信。主机地址通过环境变量 `KEELHOST` 或 `--host` 参数指定。
 
-> HostVM 已改名 **KeelHost**（ymwang78/KeelHost#48），旧名兼容移除由 keelcontrol/KeelHost#75 统筹推进。
+> HostVM 已改名 **KeelHost**（ymwang78/KeelHost#48），旧名兼容移除由 `keelcontrol/KeelHost#75` 统筹推进。
 > 按统一 CLI 规范：第一层工具仅提供 `keelhostctl`（`hostctrl` 别名随 `keelcontrol/KeelHost#98` 移除），
-> 主机地址环境变量为 `KEELHOST`；工具**禁止静默回退**读取 `HOSTVM`，仅设置旧环境变量 `HOSTVM`
+> 主机地址环境变量为 `KEELHOST`；所有工具**禁止静默回退**读取 `HOSTVM`，仅设置旧环境变量 `HOSTVM`
 > （未设置 `KEELHOST` 且未传 `--host`）时必须明确报错退出并提示迁移至 `KEELHOST`。
 >
-> **落地现状**：`keelhostctl`（随 `keelcontrol/KeelHost#98`）、`mpcctrl`、`rtoctl` 已实现该报错；
-> 其余第二层模块 CLI（`frontsensorctrl`、`keeltaskctl`、`fgwctrl`、`identcli`、`keeltracectl`、
-> `keelsimctl`）在各自仓库的 `#75` 后续批次合入前仍会回退读取 `HOSTVM`。
+> **落地现状**：全部 9 个 CLI 工具（`keelhostctl`、`mpcctrl`、`rtoctl`、`fgwctrl`、`frontsensorctrl`、
+> `keeltaskctl`、`keeltracectl`、`identcli`、`keelsimctl`）均已合入各自 `main` 主干并实施该报错。
 
 ---
 
@@ -794,7 +791,7 @@ namespace ctl_output {
 #### 1.1 主机地址
 
 ```
-KEELHOST=<ip>:<port>        # 环境变量（规范要求仅设 HOSTVM 时报错退出并提示迁移；keelhostctl/mpcctrl/rtoctl 已落地，其余二层 CLI 随 #75 后续批次跟进）
+KEELHOST=<ip>:<port>        # 环境变量（keelcontrol/KeelHost#75：所有工具仅设 HOSTVM 时必须报错退出并提示迁移；全部 9 个 CLI 已合入主干）
 --host <ip>:<port>           # CLI 参数（覆盖环境变量）
 ```
 
@@ -1411,7 +1408,7 @@ int cmdMv(XxxCtlClient& client, const std::string& verb,
 | 名词 | 全小写，无连字符 | `mv`、`cv`、`model`、`project` |
 | 动词 | 全小写，无连字符 | `list`、`add`、`set`、`del`、`start`、`stop` |
 | 选项 | `--kebab-case` | `--dry-run`、`--follow` |
-| 环境变量 | `KEELHOST`（统一规范：禁止静默回退 `HOSTVM`，仅设 `HOSTVM` 必须报错退出；`keelhostctl`/`mpcctrl`/`rtoctl` 已实现，其余二层 CLI 随 `#75` 后续批次跟进） | `KEELHOST=10.0.0.1:22500` |
+| 环境变量 | `KEELHOST`（`keelcontrol/KeelHost#75` 统一规范：所有工具禁止静默回退 `HOSTVM`，仅设 `HOSTVM` 必须报错退出；全部 9 个 CLI 已合入 `main` 主干） | `KEELHOST=10.0.0.1:22500` |
 
 ---
 
