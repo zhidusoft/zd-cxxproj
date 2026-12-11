@@ -154,7 +154,7 @@ doc.append("key", value);  // 支持 int32, int64, double, bool, string
 - `zce/lua/*.h` - Lua 5.4.9 编在 libzce 里并从它导出；模块用这里的头文件、链 libzce，不再自己链 Lua
 - 共享库 - `cmake -DBUILD_SHARED_LIBS=ON` 出 `libzce.so.<ABI>` / `zce.dll`（libzdl 编在里面）与 `libzcepy.so.<ABI>` / `zcepy.dll`；按路径链 `zce.lib` 的代码自己定义 `ZCE_DLL`（同时链 `zcepy.lib` 的再定义 `ZCEPY_DLL`）并关掉 C4251（`/wd4251`）
 - `zce_abi.h` - `ZCE_ABI_VERSION` / `ZCE_BUILD_ID` 与 `zce_abi_check()`：插件加载时核对它与宿主进程里的 libzce 是否用兼容的头文件、同一套编译器 / 标准库 / 配置编出来
-- `zce::Process` - 进程管理（HostVM worker：宿主自己的程序，经 zdp 管道和宿主通信）
+- `zce::Process` - 进程管理（KeelHost worker：宿主自己的程序，经 zdp 管道和宿主通信）
 - `zce::ChildProcess`（`zce_child_process.h`）- 启动别的程序并等它结束：argv 不经 shell、环境变量叠加在继承的环境上、
   stdout/stderr 经管道回调、退出在输出之后送达；`kill()` 连它启动的进程一起杀（POSIX 进程组 / Windows 作业对象），
   子进程退出时它留下的进程也杀掉。模块要起子进程就用它，不要直接用 libuv、fork 或 CreateProcess

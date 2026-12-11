@@ -309,8 +309,8 @@ visit_repo() {
     local tag="$1"
     local repo="$2"
     local key
-    # The physical path: a link to another checkout (hosts/HostVM -> hosts/KeelHost, kept for one
-    # major version after ymwang78/KeelHost#48) is the same repository.
+    # The physical path: a symlink/junction to another checkout (e.g. libsrc/libguard -> apps/KeelLock)
+    # resolves to the same repository and should only be updated once.
     key=$(cd "$repo" && pwd -P) || {
         record_failure "$repo" "cannot access repository"
         return 1

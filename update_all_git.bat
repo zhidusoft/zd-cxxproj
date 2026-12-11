@@ -36,8 +36,8 @@ for %%D in (%DIRS%) do (
     )
 
     rem ---- 更新一级子目录 ----
-    rem A link to another checkout, hosts\HostVM pointing at hosts\KeelHost for one major version
-    rem after ymwang78/KeelHost#48, is skipped: its target is pulled as itself.
+    rem A link/junction to another checkout (e.g. libsrc\libguard pointing at apps\KeelLock)
+    rem is skipped: its target is pulled as itself.
     for /d %%S in ("%%D\*") do (
         set "ATTR=%%~aS"
         if "!ATTR:l=!"=="!ATTR!" if exist "%%S\.git" (

@@ -33,11 +33,11 @@ echo "Using architecture: $ARCH"
 
 # 根据架构复制文件
 if [ "$ARCH" == "x86_64" ]; then
-    cp bin/linux_x86_64/hostvm.bin /opt/hostvm/
-    cp -L lib/linux_x86_64/libidh.so.1 /opt/hostvm/
+    cp bin/linux_x86_64/keelhost.bin /opt/keelhost/
+    cp -L lib/linux_x86_64/libidh.so.1 /opt/keelhost/
 elif [ "$ARCH" == "aarch64" ]; then
-    cp bin/linux_aarch64/hostvm.bin /opt/hostvm/
-    cp -L lib/linux_aarch64/libidh.so.1 /opt/hostvm/
+    cp bin/linux_aarch64/keelhost.bin /opt/keelhost/
+    cp -L lib/linux_aarch64/libidh.so.1 /opt/keelhost/
 else
     echo "Error: Invalid architecture: $ARCH"
     echo "Supported architectures: x86_64, aarch64"
@@ -45,11 +45,12 @@ else
     exit 1
 fi
 
-# KeelHost (HostVM until ymwang78/KeelHost#48) is hosts/KeelHost; a workspace that has not been moved
-# yet still has hosts/HostVM (migrate_keelhost_dir.sh moves it and leaves hosts/HostVM as a link).
 KEELHOST_DIR=hosts/KeelHost
-[[ -d "$CXXPROJ_PATH/$KEELHOST_DIR" ]] || KEELHOST_DIR=hosts/HostVM
-cp $KEELHOST_DIR/dist/docker/*.xml /opt/hostvm/ || true   
-cp $KEELHOST_DIR/dist/docker/*.ptl /opt/hostvm/ || true
-cp $KEELHOST_DIR/dist/docker/*.lua /opt/hostvm/ || true
-cp $KEELHOST_DIR/dist/docker/*.py  /opt/hostvm/ || true
+if [[ ! -d "$CXXPROJ_PATH/$KEELHOST_DIR" ]]; then
+    echo "ERROR: $CXXPROJ_PATH/$KEELHOST_DIR not found (hosts/HostVM fallback was removed; move the checkout to hosts/KeelHost)." >&2
+    exit 1
+fi
+cp "$KEELHOST_DIR"/dist/docker/*.xml /opt/keelhost/ || true
+cp "$KEELHOST_DIR"/dist/docker/*.ptl /opt/keelhost/ || true
+cp "$KEELHOST_DIR"/dist/docker/*.lua /opt/keelhost/ || true
+cp "$KEELHOST_DIR"/dist/docker/*.py  /opt/keelhost/ || true
