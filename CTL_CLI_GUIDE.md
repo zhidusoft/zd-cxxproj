@@ -420,7 +420,8 @@ the library's `reason` (the device's description when ready, else why not), `cor
 `requests`, `answered`, `timeouts`, `lateDone`, `disabledEvents` and `retries`; while disabled,
 `disabledSinceUnixMs` (ms since 1970-01-01 UTC) and `nextRetrySeconds` (-1 when there is no
 retry). The human output adds a line with the counts and, for a disabled device, "disabled since
-<UTC time>, retry in N s" or "no retry (pl start resumes it)". `--json` writes
+<UTC time>, retry in N s" or "disabled since <UTC time>, no retry (pl start resumes it)". `--json`
+writes
 `{"errcode":0,"errdesc":"","data":{"scope":"process","operation":"stop|start|status",
 "devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts","requests",
 "answered","timeouts","lateDone","disabledEvents","retries","disabledSinceUnixMs",
@@ -447,12 +448,14 @@ sends zeros) `uint64 requests`, `uint64 answered`, `uint64 timeouts`, `uint64 la
 `uint64 disabledEvents`, `uint64 retries`, `int64 disabledSinceUnixMs`, `double nextRetrySeconds`.
 
 **Retry after disabled** (KR260 deployment manual item 14): with `XOPTCON_MPC_PL_RETRY_SECONDS`
-set in `keelhost.xml` (the deployment uses 60; unset or 0: no retry), a device disabled after three
-timeouts in a row is probed again at its first use that many seconds later, on trial: one more
-timeout disables it again, so a failed retry costs one timeout bound and the cycle is still
-answered by the fallback. `pl start` still ends the disabled state at once. Every change of a
-device's state also goes into the instance log (disabled as ERROR, unavailable and back on the
-PL as WARN), once per worker process.
+set in `keelhost.xml` (whole seconds 0..86400; the deployment uses 60; unset or 0: no retry;
+any other value is logged as an ERROR and leaves the retry as it was, off unless set), a device
+disabled after three timeouts in a row is probed again at its first use that many seconds later,
+on trial: one more timeout disables it again, so a failed retry costs one timeout bound and the
+cycle is still answered by the fallback. `pl start` still ends the disabled state at once. Every
+change of a device's state also goes into the instance log, once per worker process: disabled,
+and still disabled after a retry, as ERROR; unavailable and back on the PL as WARN; ready,
+released and unprobed as INFO.
 
 Swapping the PL application of a running worker:
 
@@ -489,6 +492,9 @@ mpcctrl <instance> timing status --simulate         # simulation loop
 mpcctrl <instance> timing status --last 100 --json  # the last 100 beats
 ```
 
+`--last N` takes the last N beats, N a whole decimal number 0..4294967295; 0, or more beats than
+the loop keeps, is the same as leaving `--last` out (every beat kept).
+
 Per beat: `beat` (the loop's whole beat: read, scripts, calculation, write, history), `step`
 (the controller step inside it), `calculation` (libmpcengine's `calculate()`), `dynamicSolve`
 (the dynamic QP, whoever answered) and `plKernel` (the ADMM kernel: PL sync and run, or the
@@ -501,9 +507,11 @@ and failed calculations. `--json` writes `{"errcode":0,"errdesc":"","data":{"loo
 "calculationFailed"}}`. Once a minute the service also logs one summary line per loop that had
 beats (`[MPC] beat timing, control loop, ...`).
 
-Exit codes as for `pl`: an unknown verb, an extra argument or a negative `--last` is a usage error
-(1) found before connecting; 2 the instance cannot be reached; 3 the RPC failed (a service
-without the method: `ZVM_ERROR_INVALIDMETHOD`); 4 the RPC timed out.
+Exit codes as for `pl`: an unknown verb, an extra argument, or a `--last` without a value or with
+anything but a whole decimal number 0..4294967295 (an empty string, `abc`, `10s`, `10.5`, `+5`,
+`-1`, or the next option taken as its value, as in `--last --simulate`) is a usage error (1)
+found before connecting; 2 the instance cannot be reached; 3 the RPC failed (a service without
+the method: `ZVM_ERROR_INVALIDMETHOD`); 4 the RPC timed out.
 
 | CTL command | RPC method | Arguments | Reply |
 |-------------|-----------|-----------|-------|
@@ -1198,7 +1206,7 @@ mpcctrl <实例> pl status --json
 和 `consecutiveTimeouts`；进程起来以来的 `requests`、`answered`、`timeouts`、`lateDone`、
 `disabledEvents`、`retries`；停用着时的 `disabledSinceUnixMs`（1970-01-01 UTC 起的毫秒）和
 `nextRetrySeconds`（不重试为 -1）。人读的输出多一行计数；停用的设备写「disabled since <UTC 时刻>,
-retry in N s」或「no retry (pl start resumes it)」。`--json` 输出
+retry in N s」或「disabled since <UTC 时刻>, no retry (pl start resumes it)」。`--json` 输出
 `{"errcode":0,"errdesc":"","data":{"scope":"process","operation":"stop|start|status",
 "devices":[{"device","uioName","state","reason","coreVersion","consecutiveTimeouts","requests",
 "answered","timeouts","lateDone","disabledEvents","retries","disabledSinceUnixMs",
@@ -1223,10 +1231,11 @@ retry in N s」或「no retry (pl start resumes it)」。`--json` 输出
 `uint64 disabledEvents`、`uint64 retries`、`int64 disabledSinceUnixMs`、`double nextRetrySeconds`。
 
 **停用后定时重试**（KR260 部署手册第 14 项）：`keelhost.xml` 里设了 `XOPTCON_MPC_PL_RETRY_SECONDS`
-（部署用 60；不设或 0 不重试）时，连续三次超时被停用的设备，过这么多秒以后第一次用到它时重试，
-只给一次机会：再超时一次就又停用，所以一次失败的重试只多一个超时界，那一拍照样由回退给出答案。
-`pl start` 照旧随时解除停用。设备的每次状态变化也写进实例日志（停用记 ERROR，不可用、回到 PL
-记 WARN），整个 worker 进程只记一遍。
+（0..86400 的整数秒；部署用 60；不设或 0 不重试；别的值记一行 ERROR，重试的设置保持原样，没设过就是
+关着）时，连续三次超时被停用的设备，过这么多秒以后第一次用到它时重试，只给一次机会：再超时一次
+就又停用，所以一次失败的重试只多一个超时界，那一拍照样由回退给出答案。`pl start` 照旧随时解除
+停用。设备的每次状态变化也写进实例日志，整个 worker 进程只记一遍：停用、重试后仍停用记 ERROR；
+不可用、回到 PL 记 WARN；ready、released、unprobed 记 INFO。
 
 运行中给 worker 换 PL 应用：
 
@@ -1259,6 +1268,9 @@ mpcctrl <实例> timing status --simulate         # 仿真的循环
 mpcctrl <实例> timing status --last 100 --json  # 最近 100 拍
 ```
 
+`--last N` 取最近 N 拍，N 是 0..4294967295 的十进制整数；0，或者多于循环留存的拍数，与不写
+`--last` 一样（留存的全部）。
+
 每拍的量：`beat`（循环的一拍：读数、脚本、计算、写出、记历史）、`step`（其中控制器这一步）、
 `calculation`（libmpcengine 的 `calculate()`）、`dynamicSolve`（动态层 QP，不论谁回答）、
 `plKernel`（ADMM 内核：PL 的同步和运行，或软件内核；只算走 ADMM 的拍）。每个量给 `count`、
@@ -1269,8 +1281,10 @@ mpcctrl <实例> timing status --last 100 --json  # 最近 100 拍
 "plKernel":{...},"solvers":{...},"plLateDone","calculationFailed"}}`。服务每分钟还为每个有新拍的
 循环记一行摘要（`[MPC] beat timing, control loop, ...`）。
 
-退出码同 `pl`：未知动词、多余参数、`--last` 是负数是用法错（1），在连接之前查出；2 连不上实例；
-3 RPC 出错（没有这个方法的旧服务：`ZVM_ERROR_INVALIDMETHOD`）；4 RPC 超时。
+退出码同 `pl`：未知动词、多余参数，以及 `--last` 缺值或不是 0..4294967295 的十进制整数（空串、`abc`、
+`10s`、`10.5`、`+5`、`-1`，或者把下一个选项当成了它的值，如 `--last --simulate`），都是用法错（1），
+在连接之前查出；2 连不上实例；3 RPC 出错（没有这个方法的旧服务：`ZVM_ERROR_INVALIDMETHOD`）；
+4 RPC 超时。
 
 | CTL 命令 | RPC 方法 | 参数 | 应答 |
 |---------|---------|------|------|
