@@ -43,6 +43,18 @@ typedef const KomModuleApi* (*KomGetModuleFn)(uint32_t host_abi_version);
 
 - 模块必须导出 `komGetModule`，不得导出别的符号（Windows 用 `dumpbin /exports`、Linux 用
   `nm -D --defined-only` 核对）。导出写法用头文件里的 `KOM_EXPORT`。
+- 导出名是不带 C++ 名字修饰的 `komGetModule`。`kom_model.h` 在 `extern "C"` 里声明了它，C 和 C++ 写的模块
+  都只要包含 `kom_model.h`、用 `KOM_EXPORT` 定义入口，C++ 不用另写 `extern "C"`：
+
+```cpp
+#include "kom/kom_model.h"
+
+KOM_EXPORT const KomModuleApi* komGetModule(uint32_t host_abi_version) {
+    /* 按下面的规则决定接不接受，接受时返回模块的函数表 */
+}
+```
+
+  宿主不定义 `komGetModule`，这个声明对宿主没有作用；不要它时在包含前定义 `KOM_NO_ENTRY_DECLARATION`。
 - `host_abi_version` 是平台编译时的 `KOM_ABI_VERSION`，即 `(KOM_ABI_MAJOR << 16) | KOM_ABI_MINOR`。
 - 模块按下面的规则决定接不接受，不接受就返回 NULL：
   - 大版本不同：不接受；
@@ -73,8 +85,26 @@ rc 期间编出来的模块会被 1.0 的平台干净地拒绝，不会在结构
 |---|---|---|
 | KomModuleApi | 全部 7 个：moduleInfo、createModel、destroyModel、describe、configure、buildProblem、modelLastError | 无 |
 | KomProblemApi | destroy、variables、constraints、ports、jacobianStructure、setX、evalConstraints、evalJacobian、estimate、lastError | 目标函数三个（objectiveGradientStructure、evalObjective、evalObjectiveGradient）成组出现，要么都有，要么都是 NULL；Hessian 两个（hessianStructure、evalHessian）同样成组；report 单独可选 |
-| KomHostApi | 全部 4 个（平台提供） | 无 |
-| KomThermoApi | 全部 4 个（平台提供） | 无 |
+| KomHostApi | 全部 4 个（平台提供）：log、isCancelled、acquireThermo、releaseThermo | 无 |
+| KomThermoApi | 全部 5 个（平台提供）：componentCount、describe、phaseProperties、lnFugacityCoefficients、flash | 无 |
+
+### 2.4 目标平台、对齐和调用约定
+
+- ABI 只为 64 位目标定义：Windows x64、Linux x86_64、Linux aarch64。32 位目标不支持，`kom_model.h` 在
+  `sizeof(void*) != 8` 时编译失败。（拟定，评审时可改。）
+- 结构按平台默认的自然对齐，即编译器不加打包选项时的布局。`kom_model.h` 用 `#pragma pack(push, 8)`、
+  `#pragma pack(pop)` 包住全部结构，包含它之前生效的 `#pragma pack` 或 `/Zp` 不改变它的布局。
+- 入口和全部函数指针按平台默认的 C 调用约定（Windows x64 调用约定、System V AMD64、AAPCS64）。
+  模块和宿主都不得用改默认调用约定的编译选项（例如 MSVC 的 `/Gv`）。
+- `kom_model.h` 末尾用静态断言核对各结构的大小和关键字段的偏移，布局不对时编译就失败。大小如下（字节）：
+
+| 结构 | 大小 | 结构 | 大小 |
+|---|---|---|---|
+| KomErrorInfo | 40 | KomPortMap | 24 |
+| KomLogRecord | 40 | KomThermoApi | 48 |
+| KomFlashResult | 48 | KomHostApi | 40 |
+| KomVariable | 72 | KomProblemApi | 136 |
+| KomConstraint | 72 | KomModuleApi | 64 |
 
 ---
 
@@ -93,7 +123,7 @@ rc 期间编出来的模块会被 1.0 的平台干净地拒绝，不会在结构
 - **configure 原子**：要么整体接受，要么整体拒绝；拒绝时实例保持原来的配置（未配置的仍是未配置）。
 - **方程组独立于模型**：problem 生成后与模型无关。模型重新配置、甚至销毁，已有的 problem 照样可用，
   结构和计算结果不变。所以 problem 不得引用模型里会变的状态。
-- **宿主活得最长**：一个 KomHost 的生命周期覆盖它名下所有的 KomModel 和 KomProblem。
+- **宿主活得最长**：一个 KomHost 和它的 KomHostApi 表的生命周期覆盖它名下所有的 KomModel 和 KomProblem（4.1）。
 - **销毁**：`destroyModel`、`KomProblemApi.destroy` 各销毁自己的对象，顺序任意。对象销毁前，它取得的
   热力学句柄必须都已归还（第 11.3 节）。
 - **语言**：`createModel` 时给定，换语言就重建实例（实例很轻）。语言写成 `"en"`、`"zh"` 这类标签；
@@ -108,8 +138,14 @@ rc 期间编出来的模块会被 1.0 的平台干净地拒绝，不会在结构
 - 字符串一律 UTF-8、以 NUL 结尾。下标一律从 0 开始。
 - 结构化数据一律是 CBOR 字节串（第 5 节）。输入写成 `(const uint8_t* data, size_t size)`；输出写成两个出参
   `(const uint8_t** data, size_t* size)`，函数返回 KomStatus。
-- 平台传给模型的指针只在本次调用期间有效；模型要保留就自己复制。
-- 模型返回的指针由返回它的对象持有，平台不释放：
+- 平台传给模型的输入（字符串、CBOR、x、known、KomLogRecord 等）只在本次调用期间有效；模型要保留就自己复制。
+  例外是宿主和热力学的句柄、函数表，模型可以保存下来接着用：
+  - `KomHost*`、`KomHostApi*`（`createModel` 传入）有效到用它创建的全部 KomModel 和它们建出的全部 KomProblem 都销毁；
+  - `KomThermo*`、`KomThermoApi*`（`acquireThermo` 给出）有效到对应的 `releaseThermo`（11.1）。
+- 模型返回的函数表：
+  - `komGetModule` 返回的 `KomModuleApi*` 有效到模块卸载（2.1）；
+  - `buildProblem` 给出的 `KomProblemApi*` 有效到对应的 problem 销毁。
+- 模型返回的其它指针由返回它的对象持有，平台不释放：
 
 | 数据 | 有效到 |
 |---|---|
@@ -121,7 +157,9 @@ rc 期间编出来的模块会被 1.0 的平台干净地拒绝，不会在结构
 | 热力学 `describe` 的数据 | 该热力学句柄归还 |
 | `log` 的 KomLogRecord（平台收到的） | 本次 `log` 调用结束，平台要保留就复制 |
 
-- 交给模型写的缓冲区（残差、雅可比值、x、闪蒸结果等）由平台分配，大小按结构给出的个数。模型不得写出界。
+- 交给对方写的缓冲区由调用方分配，大小按结构或参数给出的个数，被调用的一方不得写出界：
+  - 平台调模型时（残差、雅可比值、x、known 等）由平台分配；
+  - 模型调热力学服务时（性质、逸度系数，闪蒸结果 KomFlashResult 和它的组成、灵敏度数组）由调用的模型分配（11.3）。
 - 任何异常（C++ 异常、Python 异常）都不得穿过本接口，必须转成状态码。
 - 模型不应往 stdout、stderr 写东西，诊断信息走 `log`。平台可以把模型的 stdout 改指到别处或丢掉。
 
@@ -246,6 +284,8 @@ void (*log)(KomHost* host, const KomLogRecord* record);
 
 `kom_cbor.h` 实现了上表：写入（KomCborWriter）、规范化与校验（`komCborCanonicalize`、`komCborValidate`、
 `komCborIsCanonical`）、读取（KomCborCursor）和 JSON 视图（`komCborToJson`）。错误码和用法见它的注释。
+它的每一块分配不超过 `KOM_CBOR_SIZE_MAX`（默认 `SIZE_MAX`，可以在包含前改小），乘法先查溢出；写入函数的输入
+可以落在同一个写入端自己的缓冲区里。
 
 ### 5.3 JSON 视图
 
@@ -602,7 +642,7 @@ void (*releaseThermo)(KomHost* host, KomThermo* thermo);
 
 - `slate_index` 是配置文档 `slates` 的下标。同一热力学槽在平台内共享。
 - 句柄可以由取它的 problem 或模型持有。取了必须还：持有它的 problem 和模型都销毁以后，句柄必须已经归还。
-  归还以后不得再用这个句柄。
+  句柄和函数表 `*api` 有效到这次归还，归还以后不得再用。
 - 模型不得绕过平台直接调热力学引擎（议题 6，4.3）。
 
 ### 11.2 单位和导数
@@ -625,8 +665,10 @@ void (*releaseThermo)(KomHost* host, KomThermo* thermo);
 - 相：`KOM_PHASE_VAPOR` 0，`KOM_PHASE_LIQUID` 1。
 - 性质编号：焓 0、熵 1、摩尔体积 2、热容 3；黏度 4、导热系数 5、表面张力 6（传递性质，可能不提供导数，单位待定 M4）。
 - 闪蒸类型：TP 0（spec1 = T，spec2 = P）、PH 1（P、H）、PVF 2（P、汽化率）、TVF 3（T、汽化率）。
-- KomFlashResult：T、P、汽化率，液相、汽相组成（摩尔分率，调用方各分配 nc 个）；可选的灵敏度是输出
-  (T, P, vf, x[nc], y[nc]) 对输入 (spec1, spec2, n[nc]) 的导数，行优先 (3+2nc) × (2+nc)，调用方分配，传 NULL 表示不要。
+- KomFlashResult：T、P、汽化率，液相、汽相组成（摩尔分率，各 nc 个）；可选的灵敏度是输出
+  (T, P, vf, x[nc], y[nc]) 对输入 (spec1, spec2, n[nc]) 的导数，行优先 (3+2nc) × (2+nc)，传 NULL 表示不要。
+- 输出都由调用的模型分配：phaseProperties 的 values、d_values，lnFugacityCoefficients 的 ln_phi、d_ln_phi，
+  flash 的 KomFlashResult 结构本身和它的两个组成数组、灵敏度数组。热力学服务只往里写，不分配也不保留。
 
 ### 11.4 失败
 
@@ -698,3 +740,6 @@ void (*releaseThermo)(KomHost* host, KomThermo* thermo);
 | 15 | Hessian 指针保留，写明第一期平台不调用 | D94/10 |
 | 16 | 描述结构的布局在大版本内不变，1.0 以后不能再加字段；CBOR 里新增的键读的一方忽略 | 扩展规则 |
 | 17 | 热力学一节结构不变，标"待张舵确认"，列出 M1–M8、M13 | 议题 4 |
+| 18 | 写明宿主、热力学的句柄和函数表的有效期（4.1）；缓冲区由调用方分配，闪蒸结果由调用 flash 的模型分配（4.1、11.3） | rc1 评审 |
+| 19 | 只支持 64 位；结构按自然对齐，用 `#pragma pack(push, 8)` 固定，静态断言核对布局；平台默认的 C 调用约定（2.4） | rc1 评审 |
+| 20 | `kom_model.h` 以 C 链接声明 `komGetModule`，C++ 模块不用另写 `extern "C"`（2.1） | rc1 评审 |

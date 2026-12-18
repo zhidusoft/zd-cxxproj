@@ -57,12 +57,19 @@
  *     报表、热力学 describe）一律是 CBOR 字节串，按"四、数据"的约定。
  *     输入写成 (const uint8_t* data, size_t size)；输出写成两个出参
  *     (const uint8_t** data, size_t* size)，函数返回 KomStatus。
- *   - 传入模型的指针只在本次调用期间有效，模型需要保留就自己复制。
+ *   - 平台传给模型的输入（字符串、CBOR、x、known、KomLogRecord 等）只在本次调用期间有效，
+ *     模型需要保留就自己复制。例外是宿主和热力学的句柄、函数表，模型可以保存下来接着用：
+ *       KomHost*、KomHostApi*        有效到用它创建的全部 KomModel 和它们建出的全部 KomProblem 都销毁；
+ *       KomThermo*、KomThermoApi*    （acquireThermo 给出）有效到对应的 releaseThermo。
  *   - 模型返回的指针由返回它的对象持有：
- *       KomModel 返回的数据       在同一实例的下一次调用或销毁前有效；
- *       KomProblem 的描述数组     在 problem 销毁前有效（problem 不可变）；
- *       report()、lastError()    在同一 problem 的下一次调用或销毁前有效；
- *       moduleInfo() 的数据       在模块卸载前有效。
+ *       KomModuleApi*                （komGetModule 返回）有效到模块卸载；
+ *       KomProblemApi*               （buildProblem 给出）有效到对应的 problem 销毁；
+ *       KomModel 返回的数据           在同一实例的下一次调用或销毁前有效；
+ *       KomProblem 的描述数组         在 problem 销毁前有效（problem 不可变）；
+ *       report()、lastError()        在同一 problem 的下一次调用或销毁前有效；
+ *       moduleInfo() 的数据           在模块卸载前有效。
+ *   - 交给对方写的缓冲区由调用方分配：平台调模型时（残差、雅可比、x）由平台分配，模型调
+ *     热力学服务时（性质、逸度系数、KomFlashResult 的组成和灵敏度）由模型分配。
  *   - 任何异常（C++ 异常、Python 异常）都不得穿过本接口，必须转成状态码。
  *   - 返回 KomStatus 的函数：0 成功，负数失败；没有"正数也算成功"的特例。
  *     失败的详情（短码、说明、涉及的方程、变量、热力学槽）由 lastError() /
@@ -99,7 +106,16 @@
  *   例如 Stage[3].T、Feed.F[C1]、x[1,'a b']。规范形里没有空白，整数不带前导零，
  *   下标只在不是标识符或整数时才加引号。适配层把原名映射到这个语法，映射确定且可逆。
  *
- * 六、版本与扩展规则
+ * 六、目标平台与布局
+ *
+ *   - ABI 只为 64 位目标定义：Windows x64、Linux x86_64 / aarch64。结构按自然对齐（本文件用
+ *     #pragma pack(push, 8) 包住，包含方之前的 #pragma pack 不影响它），函数按平台默认的
+ *     C 调用约定（不要用 /Gv、/Gz 之类改默认调用约定）。文件末尾的静态断言核对各结构的大小和
+ *     关键偏移，布局不对时编译就失败。
+ *   - 入口 komGetModule 在本文件里以 C 链接声明。C++ 写的模块包含本文件以后照常用 KOM_EXPORT
+ *     定义它，导出名就不带 C++ 名字修饰。
+ *
+ * 七、版本与扩展规则
  *
  *   - 每个函数表以 abi_version / struct_size 开头。小版本只在表尾追加函数指针，
  *     读取方按 struct_size 判断字段是否存在。
@@ -123,6 +139,22 @@ extern "C" {
 #else
 #    define KOM_EXPORT __attribute__((visibility("default")))
 #endif
+
+/* 编译期断言：C++ 用 static_assert，C11 用 _Static_assert，更早的 C 用数组长度为负的 typedef */
+#if defined(__cplusplus)
+#    define KOM_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#    define KOM_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#else
+#    define KOM_STATIC_ASSERT_CAT2(a, b) a##b
+#    define KOM_STATIC_ASSERT_CAT(a, b) KOM_STATIC_ASSERT_CAT2(a, b)
+#    define KOM_STATIC_ASSERT(cond, msg) typedef char KOM_STATIC_ASSERT_CAT(kom_static_assert_, __LINE__)[(cond) ? 1 : -1]
+#endif
+
+KOM_STATIC_ASSERT(sizeof(void*) == 8, "KOM ABI is defined for 64-bit targets only");
+
+/* 结构按自然对齐：不受包含方之前的 #pragma pack 影响（与文件末尾的 pop 成对） */
+#pragma pack(push, 8)
 
 /* rc 期间：大版本 0，小版本 = rc 序号（1.0-rc1 即 0.1） */
 #define KOM_ABI_MAJOR 0u
@@ -220,10 +252,10 @@ typedef struct KomFlashResult {
     double temperature;
     double pressure;
     double vapor_fraction;
-    double* liquid_composition; /* 调用方分配 nc 个，摩尔分率 */
-    double* vapor_composition;  /* 调用方分配 nc 个，摩尔分率 */
+    double* liquid_composition; /* 调用 flash 的模型分配 nc 个，摩尔分率 */
+    double* vapor_composition;  /* 调用 flash 的模型分配 nc 个，摩尔分率 */
     /* 可选：输出 (T, P, vf, x[nc], y[nc]) 对输入 (spec1, spec2, n[nc]) 的
-     * 灵敏度，行优先 (3+2nc) x (2+nc)；调用方分配，传 NULL 表示不需要。 */
+     * 灵敏度，行优先 (3+2nc) x (2+nc)；调用 flash 的模型分配，传 NULL 表示不需要。 */
     double* sensitivity;
 } KomFlashResult;
 
@@ -259,8 +291,8 @@ typedef struct KomThermoApi {
 } KomThermoApi;
 
 /* ---------------------------------------------------------------- */
-/* 宿主服务（平台 -> 模型）。每个单元实例一个 KomHost，生命周期覆盖该单元   */
-/* 的所有 KomModel 与 KomProblem。                                      */
+/* 宿主服务（平台 -> 模型）。每个单元实例一个 KomHost，它和 KomHostApi 表   */
+/* 的生命周期覆盖该单元的所有 KomModel 与 KomProblem。                    */
 /* ---------------------------------------------------------------- */
 
 typedef struct KomHost KomHost; /* 不透明，由平台持有 */
@@ -277,7 +309,7 @@ typedef struct KomHostApi {
     int32_t (*isCancelled)(KomHost* host);
 
     /* 取得配置文档里第 slate_index 个热力学槽的热力学对象。
-     * 同一热力学槽在平台内共享；用完必须 releaseThermo。 */
+     * 同一热力学槽在平台内共享；用完必须 releaseThermo。*api 和 *thermo 有效到那次 releaseThermo。 */
     KomStatus (*acquireThermo)(KomHost* host, int32_t slate_index, const KomThermoApi** api,
                                KomThermo** thermo);
     void (*releaseThermo)(KomHost* host, KomThermo* thermo);
@@ -458,6 +490,7 @@ typedef struct KomModuleApi {
 
     KomStatus (*createModel)(const char* type, const char* language, KomHost* host,
                              const KomHostApi* host_api, KomModel** out);
+    /* host、host_api 模型可以保存：有效到用它创建的全部 KomModel 和它们建出的全部 KomProblem 都销毁 */
     void (*destroyModel)(KomModel* model);
 
     /* 只读：对一份（可能不完整的）配置给出结果，不改变实例。界面编辑过程中反复调用它
@@ -471,7 +504,8 @@ typedef struct KomModuleApi {
     KomStatus (*configure)(KomModel* model, const uint8_t* config, size_t config_size,
                            const uint8_t** result, size_t* result_size);
 
-    /* 按当前配置生成方程组快照。未配置时返回 KOM_ERR_NOT_CONFIGURED。 */
+    /* 按当前配置生成方程组快照。未配置时返回 KOM_ERR_NOT_CONFIGURED。
+     * *api 和 *out 有效到 (*api)->destroy(*out)。 */
     KomStatus (*buildProblem)(KomModel* model, const KomProblemApi** api, KomProblem** out);
 
     /* 必需：本实例最近一次失败调用（describe、configure、buildProblem）的详情 */
@@ -483,6 +517,47 @@ typedef struct KomModuleApi {
 typedef const KomModuleApi* (*KomGetModuleFn)(uint32_t host_abi_version);
 
 #define KOM_ENTRY_SYMBOL "komGetModule"
+
+#pragma pack(pop)
+
+/* 入口的声明（C 链接）。C++ 写的模块包含本文件以后用 KOM_EXPORT 定义 komGetModule 即可，
+ * 不用另加 extern "C"：先有这里的 C 链接声明，定义也就是 C 链接，导出名不带名字修饰。
+ * 宿主不定义它，这个声明对宿主没有作用；不要它时在包含前定义 KOM_NO_ENTRY_DECLARATION。 */
+#ifndef KOM_NO_ENTRY_DECLARATION
+KOM_EXPORT const KomModuleApi* komGetModule(uint32_t host_abi_version);
+#endif
+
+/* 布局核对（64 位、自然对齐）。改了结构而这里没跟着改，或者包含方改了对齐，编译就失败 */
+KOM_STATIC_ASSERT(sizeof(KomErrorInfo) == 40 && offsetof(KomErrorInfo, code) == 8 &&
+                      offsetof(KomErrorInfo, constraint) == 24 && offsetof(KomErrorInfo, slate) == 32,
+                  "KOM ABI: KomErrorInfo layout");
+KOM_STATIC_ASSERT(sizeof(KomLogRecord) == 40 && offsetof(KomLogRecord, code) == 8 &&
+                      offsetof(KomLogRecord, constraint) == 24 && offsetof(KomLogRecord, slate) == 32,
+                  "KOM ABI: KomLogRecord layout");
+KOM_STATIC_ASSERT(sizeof(KomFlashResult) == 48 && offsetof(KomFlashResult, liquid_composition) == 24 &&
+                      offsetof(KomFlashResult, sensitivity) == 40,
+                  "KOM ABI: KomFlashResult layout");
+KOM_STATIC_ASSERT(sizeof(KomVariable) == 72 && offsetof(KomVariable, lower) == 32 &&
+                      offsetof(KomVariable, nominal) == 56 && offsetof(KomVariable, flags) == 64,
+                  "KOM ABI: KomVariable layout");
+KOM_STATIC_ASSERT(sizeof(KomConstraint) == 72 && offsetof(KomConstraint, lower) == 32 &&
+                      offsetof(KomConstraint, flags) == 56 && offsetof(KomConstraint, formula) == 64,
+                  "KOM ABI: KomConstraint layout");
+KOM_STATIC_ASSERT(sizeof(KomPortMap) == 24 && offsetof(KomPortMap, component_count) == 12 &&
+                      offsetof(KomPortMap, component_flows) == 16,
+                  "KOM ABI: KomPortMap layout");
+KOM_STATIC_ASSERT(sizeof(KomThermoApi) == 48 && offsetof(KomThermoApi, componentCount) == 8 &&
+                      offsetof(KomThermoApi, flash) == 40,
+                  "KOM ABI: KomThermoApi layout");
+KOM_STATIC_ASSERT(sizeof(KomHostApi) == 40 && offsetof(KomHostApi, log) == 8 &&
+                      offsetof(KomHostApi, releaseThermo) == 32,
+                  "KOM ABI: KomHostApi layout");
+KOM_STATIC_ASSERT(sizeof(KomProblemApi) == 136 && offsetof(KomProblemApi, destroy) == 8 &&
+                      offsetof(KomProblemApi, estimate) == 112 && offsetof(KomProblemApi, lastError) == 128,
+                  "KOM ABI: KomProblemApi layout");
+KOM_STATIC_ASSERT(sizeof(KomModuleApi) == 64 && offsetof(KomModuleApi, moduleInfo) == 8 &&
+                      offsetof(KomModuleApi, modelLastError) == 56,
+                  "KOM ABI: KomModuleApi layout");
 
 #ifdef __cplusplus
 }
