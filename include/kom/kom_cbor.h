@@ -24,7 +24,11 @@
  *      tag 86 里的值不受这条限制。
  *
  *  全部函数是 static inline，不需要单独编译，不导出任何符号，只用 C 标准库。
- *  内存经 KOM_CBOR_REALLOC / KOM_CBOR_FREE 分配（默认 realloc / free），可以在包含前改掉。
+ *  内存经 KOM_CBOR_REALLOC / KOM_CBOR_FREE 分配（默认 realloc / free），可以在包含前改掉；
+ *  任何一块分配的字节数不超过 KOM_CBOR_SIZE_MAX（默认 SIZE_MAX，可以在包含前改小），超过时报
+ *  KOM_CBOR_ERR_NOMEM，乘法都先查溢出。
+ *  写入函数的输入（文本、字节串、数值数组、要规范化或转 JSON 的 CBOR）可以指向同一个写入端
+ *  自己的缓冲区：追加会让缓冲区搬家，这时先复制一份输入再写。就地规范化用 komCborWriterCanonicalize。
  *  浮点转文字用 snprintf、strtod，要求数值区域设置是 "C"（程序没调过 setlocale 就是）。
  *  错误一律返回负数（KOM_CBOR_ERR_*），成功返回 KOM_CBOR_OK（0）。
  * *************************************************************** */
@@ -48,8 +52,13 @@ extern "C" {
 #    define KOM_CBOR_FREE(p) free(p)
 #endif
 
-/* 容器（数组、映射、标签）最多嵌套的层数，读写两侧相同 */
+/* 数组、映射最多嵌套的层数，读写两侧相同。标签不算一层：tag 86、tag 40 的形状固定，不再嵌套 */
 #define KOM_CBOR_MAX_DEPTH 64
+
+/* 任何一块内部分配（写入端的缓冲区、映射排序用的条目数组、输入的副本）的字节数上限 */
+#ifndef KOM_CBOR_SIZE_MAX
+#    define KOM_CBOR_SIZE_MAX SIZE_MAX
+#endif
 
 /* ---- 错误码 ---- */
 #define KOM_CBOR_OK 0
@@ -288,14 +297,15 @@ static inline void komCbor_fail(KomCborWriter* w, int code) {
 /* 保证还能再放 n 个字节（多留一个字节给 JSON 视图的结尾 NUL） */
 static inline int komCbor_reserve(KomCborWriter* w, size_t n) {
     if (w->error != KOM_CBOR_OK) return 0;
-    if (n > SIZE_MAX - w->size - 1) {
+    if (w->size >= KOM_CBOR_SIZE_MAX || n > KOM_CBOR_SIZE_MAX - w->size - 1) {
         komCbor_fail(w, KOM_CBOR_ERR_NOMEM);
         return 0;
     }
     const size_t need = w->size + n + 1;
     if (need <= w->capacity) return 1;
     size_t cap = w->capacity < 64 ? 64 : w->capacity;
-    while (cap < need) cap = cap > SIZE_MAX / 2 ? need : cap * 2;
+    while (cap < need) cap = cap > KOM_CBOR_SIZE_MAX / 2 ? need : cap * 2;
+    if (cap > KOM_CBOR_SIZE_MAX) cap = need;
     uint8_t* p = (uint8_t*)KOM_CBOR_REALLOC(w->data, cap);
     if (p == NULL) {
         komCbor_fail(w, KOM_CBOR_ERR_NOMEM);
@@ -310,6 +320,30 @@ static inline void komCbor_raw(KomCborWriter* w, const void* p, size_t n) {
     if (n == 0 || !komCbor_reserve(w, n)) return;
     memcpy(w->data + w->size, p, n);
     w->size += n;
+}
+
+/* count 个 size 字节的元素：字节数超过 KOM_CBOR_SIZE_MAX（含乘法溢出）时不分配，返回 NULL */
+static inline void* komCbor_reallocArray(void* p, size_t count, size_t size) {
+    if (size != 0 && count > KOM_CBOR_SIZE_MAX / size) return NULL;
+    return KOM_CBOR_REALLOC(p, count * size);
+}
+
+/* src[0..n) 和 w 的缓冲区重叠吗：重叠时，追加引起的扩容会让 src 失效 */
+static inline int komCbor_aliases(const KomCborWriter* w, const void* src, size_t n) {
+    if (w->data == NULL || src == NULL || n == 0) return 0;
+    const uintptr_t a = (uintptr_t)src, b = (uintptr_t)w->data;
+    return a < b + w->capacity && b < a + n;
+}
+
+/* 输入的副本，用完 KOM_CBOR_FREE；内存不足时给 w 记 KOM_CBOR_ERR_NOMEM，返回 NULL */
+static inline void* komCbor_dup(KomCborWriter* w, const void* src, size_t n) {
+    void* copy = n > KOM_CBOR_SIZE_MAX ? NULL : KOM_CBOR_REALLOC(NULL, n);
+    if (copy == NULL) {
+        komCbor_fail(w, KOM_CBOR_ERR_NOMEM);
+        return NULL;
+    }
+    memcpy(copy, src, n);
+    return copy;
 }
 
 /* 编码头：主类型 + 参数，取最短；返回字节数（1..9） */
@@ -433,6 +467,13 @@ static inline void komCborWriteFloat(KomCborWriter* w, double value) {
 
 /* 文本（UTF-8）。不合法的 UTF-8 记为 KOM_CBOR_ERR_UTF8 */
 static inline void komCborWriteTextN(KomCborWriter* w, const char* text, size_t n) {
+    if (komCbor_aliases(w, text, n)) {
+        void* copy = komCbor_dup(w, text, n);
+        if (copy == NULL) return;
+        komCborWriteTextN(w, (const char*)copy, n);
+        KOM_CBOR_FREE(copy);
+        return;
+    }
     if (n > 0 && !komCbor_utf8Valid((const uint8_t*)text, n)) {
         komCbor_fail(w, KOM_CBOR_ERR_UTF8);
         return;
@@ -447,6 +488,13 @@ static inline void komCborWriteText(KomCborWriter* w, const char* text) {
 }
 
 static inline void komCborWriteBytes(KomCborWriter* w, const void* data, size_t n) {
+    if (komCbor_aliases(w, data, n)) {
+        void* copy = komCbor_dup(w, data, n);
+        if (copy == NULL) return;
+        komCborWriteBytes(w, copy, n);
+        KOM_CBOR_FREE(copy);
+        return;
+    }
     komCbor_head(w, 2, n);
     komCbor_raw(w, data, n);
     komCbor_count(w);
@@ -454,6 +502,13 @@ static inline void komCborWriteBytes(KomCborWriter* w, const void* data, size_t 
 
 /* 数值数组：tag 86（float64 小端），值原样写（-0.0、NaN 的载荷都保留） */
 static inline void komCborWriteVector(KomCborWriter* w, const double* values, size_t n) {
+    if (n <= SIZE_MAX / sizeof(double) && komCbor_aliases(w, values, n * sizeof(double))) {
+        void* copy = komCbor_dup(w, values, n * sizeof(double));
+        if (copy == NULL) return;
+        komCborWriteVector(w, (const double*)copy, n);
+        KOM_CBOR_FREE(copy);
+        return;
+    }
     komCbor_vectorBody(w, values, n);
     komCbor_count(w);
 }
@@ -461,6 +516,14 @@ static inline void komCborWriteVector(KomCborWriter* w, const double* values, si
 /* 矩阵：values 按行优先存 rows*cols 个。写成 tag 40 [[rows, cols], 86(...)]；
  * 行或列为 0 时写不带标签的空数组（tag 40 的维数不能为 0） */
 static inline void komCborWriteMatrix(KomCborWriter* w, const double* values, size_t rows, size_t cols) {
+    if (rows != 0 && cols != 0 && rows <= SIZE_MAX / cols && rows * cols <= SIZE_MAX / sizeof(double) &&
+        komCbor_aliases(w, values, rows * cols * sizeof(double))) {
+        void* copy = komCbor_dup(w, values, rows * cols * sizeof(double));
+        if (copy == NULL) return;
+        komCborWriteMatrix(w, (const double*)copy, rows, cols);
+        KOM_CBOR_FREE(copy);
+        return;
+    }
     if (rows == 0 || cols == 0) {
         static const uint8_t kEmpty = 0x80;
         komCbor_raw(w, &kEmpty, 1);
@@ -755,8 +818,10 @@ static inline int komCbor_map(KomCbor_Parse* p, unsigned ai, uint64_t n, size_t 
     komCborBeginMap(w);
     if ((rc = komCbor_outOk(p, at)) != KOM_CBOR_OK) return rc;
     const size_t region = w->size;
+    /* 定长时 n 已由 komCbor_plausible 限在剩余字节数的一半以内，n + 1 不会溢出；
+     * 条目数组的字节数由 komCbor_reallocArray 查溢出和上限 */
     size_t cap = ai == 31 ? 8 : (size_t)n + 1, count = 0;
-    KomCbor_Entry* e = (KomCbor_Entry*)KOM_CBOR_REALLOC(NULL, cap * sizeof *e);
+    KomCbor_Entry* e = (KomCbor_Entry*)komCbor_reallocArray(NULL, cap, sizeof *e);
     if (e == NULL) return komCbor_error(p, KOM_CBOR_ERR_NOMEM, at);
     for (uint64_t k = 0;; ++k) {
         const int more = komCbor_more(p, ai, n, k);
@@ -766,7 +831,8 @@ static inline int komCbor_map(KomCbor_Parse* p, unsigned ai, uint64_t n, size_t 
         }
         if (more == 0) break;
         if (count == cap) {
-            KomCbor_Entry* bigger = (KomCbor_Entry*)KOM_CBOR_REALLOC(e, 2 * cap * sizeof *e);
+            KomCbor_Entry* bigger =
+                cap > SIZE_MAX / 2 ? NULL : (KomCbor_Entry*)komCbor_reallocArray(e, 2 * cap, sizeof *e);
             if (bigger == NULL) {
                 rc = komCbor_error(p, KOM_CBOR_ERR_NOMEM, p->pos);
                 break;
@@ -796,7 +862,7 @@ static inline int komCbor_map(KomCbor_Parse* p, unsigned ai, uint64_t n, size_t 
         ++count;
     }
     if (rc == KOM_CBOR_OK && count > 1) {
-        KomCbor_Entry* tmp = (KomCbor_Entry*)KOM_CBOR_REALLOC(NULL, count * sizeof *tmp);
+        KomCbor_Entry* tmp = (KomCbor_Entry*)komCbor_reallocArray(NULL, count, sizeof *tmp);
         uint8_t* copy = (uint8_t*)KOM_CBOR_REALLOC(NULL, w->size - region);
         if (tmp == NULL || copy == NULL) {
             rc = komCbor_error(p, KOM_CBOR_ERR_NOMEM, at);
@@ -915,7 +981,7 @@ static inline int komCbor_item(KomCbor_Parse* p, int depth) {
 }
 
 /* 校验 data[0..size) 是一个合约定的数据项，把它的规范形追加到 out（out 正在写容器时，
- * 规范形算作那个容器的一项）。成功返回 KOM_CBOR_OK；失败返回错误码，err（可以为 NULL）
+ * 规范形算作那个容器的一项）。data 可以指向 out 自己的缓冲区（先复制一份）。成功返回 KOM_CBOR_OK；失败返回错误码，err（可以为 NULL）
  * 给出位置，out 恢复成调用前的内容。非规范的写法改写，不拒收。 */
 static inline int komCborCanonicalize(const uint8_t* data, size_t size, int mode, KomCborWriter* out,
                                       KomCborError* err) {
@@ -926,6 +992,16 @@ static inline int komCborCanonicalize(const uint8_t* data, size_t size, int mode
     if (out->error != KOM_CBOR_OK) {
         err->code = out->error;
         return out->error;
+    }
+    if (komCbor_aliases(out, data, size)) {
+        void* copy = komCbor_dup(out, data, size);
+        if (copy == NULL) {
+            err->code = KOM_CBOR_ERR_NOMEM;
+            return KOM_CBOR_ERR_NOMEM;
+        }
+        const int rc = komCborCanonicalize((const uint8_t*)copy, size, mode, out, err);
+        KOM_CBOR_FREE(copy);
+        return rc;
     }
     const size_t saved_size = out->size;
     const int saved_depth = out->depth;
@@ -1180,21 +1256,26 @@ static inline int komCborNext(KomCborCursor c, KomCborCursor* next) {
         q += hlen;
         --pending;
         const size_t left = (size_t)(c.end - q);
+        /* 还没读的每一项至少占一个字节：待读项数始终不超过剩下的字节数，pending 因此不会回绕。
+         * room 是给待读项各留一个字节以后还空着的字节数，新声明的内容只能放在这里面 */
+        if (pending > left) return KOM_CBOR_ERR_TRUNCATED;
+        const uint64_t room = (uint64_t)left - pending;
         switch (major) {
         case 2:
         case 3:
-            if (v > left) return KOM_CBOR_ERR_TRUNCATED;
+            if (v > room) return KOM_CBOR_ERR_TRUNCATED;
             q += (size_t)v;
             break;
         case 4:
-            if (v > left) return KOM_CBOR_ERR_TRUNCATED;
+            if (v > room) return KOM_CBOR_ERR_TRUNCATED;
             pending += v;
             break;
         case 5:
-            if (v > left / 2) return KOM_CBOR_ERR_TRUNCATED;
+            if (v > room / 2) return KOM_CBOR_ERR_TRUNCATED;
             pending += 2 * v;
             break;
         case 6:
+            if (room < 1) return KOM_CBOR_ERR_TRUNCATED;
             pending += 1;
             break;
         default:
@@ -1209,7 +1290,8 @@ static inline int komCborNext(KomCborCursor c, KomCborCursor* next) {
 static inline int komCborMatrixShape(KomCborCursor c, size_t* rows, size_t* cols);
 
 /* 元素个数：数组的元素、映射的键值对、字节串和文本的字节数、tag 86 的 double 个数、
- * tag 40 的行数乘列数 */
+ * tag 40 的行数乘列数。只读头部声明的个数，不保证后面的内容完整：外来数据先用
+ * komCborValidate 或 komCborCanonicalize 校验 */
 static inline int komCborLength(KomCborCursor c, size_t* n) {
     unsigned major, ai;
     uint64_t v;
@@ -1259,7 +1341,8 @@ static inline int komCborFirst(KomCborCursor c, KomCborCursor* child) {
     return KOM_CBOR_OK;
 }
 
-/* 在映射里按键（UTF-8，NUL 结尾）查值；有重复键时取第一个 */
+/* 在映射里按键（UTF-8，NUL 结尾）查值。只在这个映射里局部地找：跳过非文本键，有重复键时取第一个，
+ * 找到了不代表整个文档合约定。外来数据先用 komCborValidate 或 komCborCanonicalize 校验 */
 static inline int komCborMapGet(KomCborCursor map, const char* key, KomCborCursor* value) {
     unsigned major, ai;
     uint64_t v;
@@ -1525,7 +1608,7 @@ typedef struct KomCbor_Json {
 static inline int komCbor_jsonFail(KomCbor_Json* j, int code, const uint8_t* at) {
     if (j->err->code == KOM_CBOR_OK) {
         j->err->code = code;
-        j->err->offset = (size_t)(at - j->begin);
+        j->err->offset = at != NULL && j->begin != NULL ? (size_t)(at - j->begin) : 0;
     }
     return code;
 }
@@ -1652,7 +1735,7 @@ static inline int komCbor_json(KomCbor_Json* j, int depth) {
  * 要求定长的文档（先规范化）。字节串写 base64url 不带填充；NaN、±Inf 写 "NaN"、"Infinity"、
  * "-Infinity"；超出 ±(2^53-1) 的整数写成字符串；tag 86 展开成数组，tag 40 展开成按行的嵌套数组。
  * JSON 不能区分 int 与 double、字节串与文本、数组与 tag 86，转回 CBOR 要按字段类型（D96）。
- * 失败时 out 恢复成调用前的内容。 */
+ * 失败时 out 恢复成调用前的内容。data 可以指向 out 自己的缓冲区（先复制一份）。 */
 static inline int komCborToJson(const uint8_t* data, size_t size, KomCborWriter* out, KomCborError* err) {
     KomCborError local;
     if (err == NULL) err = &local;
@@ -1661,6 +1744,16 @@ static inline int komCborToJson(const uint8_t* data, size_t size, KomCborWriter*
     if (out->error != KOM_CBOR_OK) {
         err->code = out->error;
         return out->error;
+    }
+    if (komCbor_aliases(out, data, size)) {
+        void* copy = komCbor_dup(out, data, size);
+        if (copy == NULL) {
+            err->code = KOM_CBOR_ERR_NOMEM;
+            return KOM_CBOR_ERR_NOMEM;
+        }
+        const int rc = komCborToJson((const uint8_t*)copy, size, out, err);
+        KOM_CBOR_FREE(copy);
+        return rc;
     }
     const size_t saved = out->size;
     KomCbor_Json j;
