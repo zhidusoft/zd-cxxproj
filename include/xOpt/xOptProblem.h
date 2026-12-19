@@ -100,6 +100,33 @@ class XOPTIF_API xOptProblem {
 
     // Evaluate constraint Jacobian values (x_size == numVariables(), values_size == iRow_jCol_size)
     virtual int evaluateConstraintsJacobianValues(double* values, int values_size) const = 0;
+
+    // Optional exact sparse lower-triangular (0 <= col <= row < numVariables()) Lagrangian Hessian:
+    //   H(x, obj_factor, lambda) = obj_factor * nabla^2 f(x) + sum_i lambda_i * nabla^2 g_i(x)
+    // Default returns -1 (not provided; solver falls back to L-BFGS).
+    // Usage:
+    //   1. First call with hess_rowidx or hess_colidx == nullptr to query hess_nnz.
+    //   2. Allocate memory and second call to fill row/col indices.
+    virtual int getLagrangianHessianStructure(int* hess_rowidx, int* hess_colidx,
+                                              int& hess_nnz) const {
+        (void)hess_rowidx;
+        (void)hess_colidx;
+        hess_nnz = 0;
+        return -1;
+    }
+
+    // Evaluate lower-triangular Lagrangian Hessian values at the point set by setX().
+    // Default returns -1 (not provided).
+    virtual int evaluateLagrangianHessianValues(double obj_factor, const double* lambda,
+                                                int lambda_size, double* values,
+                                                int values_size) const {
+        (void)obj_factor;
+        (void)lambda;
+        (void)lambda_size;
+        (void)values;
+        (void)values_size;
+        return -1;
+    }
 };
 extern "C" typedef xOptProblem* (*createProblemFunc)();
 extern "C" typedef void (*destroyProblemFunc)(xOptProblem*);
