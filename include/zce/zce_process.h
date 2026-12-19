@@ -246,6 +246,11 @@ class ZCE_API SubProcessHost : public ::zce::zvm::Machine {
         // listVM()'s protocol bit 1, host-managed Python projects (py_project.ptl): whether this
         // host runs py workers. HostVM clears it when no module provides vmtype py.
         bool python_projects = true;
+        // Instance vmtypes always treated as protected host services (e.g. "KeelAgent"), in
+        // addition to any instance whose zvm_t::vmstatus has ZVM_STATUS_PROTECTED_SERVICE set.
+        // Remote deleteVM, renameVM, stopVM, and uploadVM(force_replace) are refused on protected
+        // services with zdp_base::ZDP_ERRO_BADPRIV.
+        std::vector<std::string> protected_service_vmtypes = {"KeelAgent"};
     };
 
     SubProcessHost(const zce::SmartPtr<zce::zvm::VirtualMachineStub>& stub_ptr,
@@ -300,6 +305,11 @@ class ZCE_API SubProcessHost : public ::zce::zvm::Machine {
     virtual int call_dblock(zce_int64 objid, const std::string& method, zce::RefBlock& dblock,
                             int mstimetout,
                             const zce::zvm::VirtualMachineStub::response_cb& response) override;
+
+    virtual int call_dblock_from_remote(
+        zce_int64 objid, const std::string& method, zce::RefBlock& dblock,
+        const zce::SmartPtr<zce::zvm::RpcStream>& stream_ptr,
+        const zce::zvm::VirtualMachineStub::response_cb& response) override;
 };
 
 class SubProcess : virtual public Object {

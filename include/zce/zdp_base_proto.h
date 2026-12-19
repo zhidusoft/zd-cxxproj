@@ -176,6 +176,7 @@ namespace zdp_base
         ZVM_STATUS_NONE = (int)0x00000000,
         ZVM_STATUS_RUNONCE = (int)0x00000001,
         ZVM_STATUS_RUNNING = (int)0x00000002,
+        ZVM_STATUS_PROTECTED_SERVICE = (int)0x00000004,
     };
 
     struct zvm_t
