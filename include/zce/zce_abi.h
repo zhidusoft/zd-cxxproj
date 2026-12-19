@@ -52,8 +52,14 @@
  *      stream (Tcp, HttpStream, zce_ssl, ...); SyncStream overrides on_write_drained().
  * - 7: (zhidusoft/libzce#337) Machine::setBootFailure() / zce_vm_note_boot_failure(): a module
  *      reports why start() failed. An older libzce does not export that symbol.
+ * - 8: zce::ChildProcess (zce/zce_child_process.h) gains Options::stdin_pipe,
+ *      job_memory_limit_bytes, job_cpu_rate, max_pending_stdin_bytes and on_stdin_drained,
+ *      together with ChildProcess::write(), pendingStdinBytes() and closeStdin() (stdin
+ *      backpressure matching ABI-6's pending_write_bytes/on_write_drained pattern); zce_inc.h
+ *      registers ZAP_ERROR_ZKSIM (0x83080000), ZAP_ERROR_ZKTASK (0x83090000) and
+ *      ZAP_ERROR_ZKAGENT (0x830A0000).
  */
-#define ZCE_ABI_VERSION 7
+#define ZCE_ABI_VERSION 8
 
 #define ZCE_ABI_STR_(x) #x
 #define ZCE_ABI_STR(x) ZCE_ABI_STR_(x)

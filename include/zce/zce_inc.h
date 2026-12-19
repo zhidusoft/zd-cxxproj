@@ -242,6 +242,9 @@ enum ERV_ZCE_ERROR {
     ZAP_ERROR_ZSSM = 0x83050000,    // libsoftsensor(zssm.h,         ZSSM_ERRCODE_*)
     ZAP_ERROR_ZRTO = 0x83060000,    // xRto backend (reserved, not implemented yet)
     ZAP_ERROR_ZKTRACE = 0x83070000, // libkeeltrace (ktrace.h,       KTRACE_ERRCODE_*)
+    ZAP_ERROR_ZKSIM = 0x83080000,   // KeelSim      (ksim.h,         KSIM_ERRCODE_*)
+    ZAP_ERROR_ZKTASK = 0x83090000,  // KeelTask     (ktask.h,        KTASK_ERRCODE_*)
+    ZAP_ERROR_ZKAGENT = 0x830A0000, // KeelAgent    (kagent.h,       KAGENT_ERRCODE_*)
     ZAP_ERROR_COIN = 0x83810000,    // libcoin      (no sub-codes defined yet)
 };
 

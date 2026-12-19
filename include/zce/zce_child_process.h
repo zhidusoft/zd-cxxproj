@@ -31,12 +31,15 @@ class TaskQueue;
  * - argv reaches the program as it is: no shell parses it, so no argument is ever taken for shell
  *   syntax. A program name without a directory is looked up in PATH. Strings are UTF-8.
  * - The child inherits this process's environment with Options::env set over it, and starts in
- *   Options::cwd. Its stdin is the null device; its stdout and stderr are pipes read here.
+ *   Options::cwd. By default its stdin is the null device; when Options::stdin_pipe is true its
+ *   stdin is a writable pipe driven by write() and closeStdin(). Its stdout and stderr are pipes
+ *   read here.
  * - kill() reaches the whole tree. On POSIX the child leads a new session, and so a process group
  *   of its own (setsid()), which kill() signals. On Windows the child is put in a job object of its
- *   own, which kill() terminates; a process it starts in its first microseconds, before start()
- *   has put it in the job, is not in it. A process that leaves the group (a daemon calling
- *   setsid()) or the job (CREATE_BREAKAWAY_FROM_JOB) is out of reach.
+ *   own, which kill() terminates and which can enforce Options::job_memory_limit_bytes and
+ *   Options::job_cpu_rate; a process it starts in its first microseconds, before start() has put it
+ *   in the job, is not in it. A process that leaves the group (a daemon calling setsid()) or the
+ *   job (CREATE_BREAKAWAY_FROM_JOB) is out of reach.
  * - When the child exits, whatever it left running in its tree is killed. The exit is delivered
  *   after the output: once both pipes are closed, or Options::exit_drain_msec after the exit when
  *   a process out of reach still holds them.
@@ -48,9 +51,9 @@ class TaskQueue;
  *   in the order they come. The exit callback is the last one. Dropping the last reference to the
  *   ChildProcess kills the tree, and no callback starts after that.
  *
- * start() and kill() may be called from any thread. Called from another thread, they run on the
- * Reactor's thread and wait for it there, so they must not be called from a thread the Reactor's
- * thread waits for. The destructor does not wait.
+ * start(), write(), closeStdin() and kill() may be called from any thread. Called from another
+ * thread, they run on the Reactor's thread and wait for it there, so they must not be called from
+ * a thread the Reactor's thread waits for. The destructor does not wait.
  */
 class ZCE_API ChildProcess : public zce::Object {
     ZCE_OBJECT_DECLARE;
@@ -58,6 +61,9 @@ class ZCE_API ChildProcess : public zce::Object {
     zce::SmartPtr<Impl> impl_;
 
   public:
+    /// Called when pendingStdinBytes() drops to 0 after queued stdin writes finish flushing.
+    using WriteDrainedCallback = std::function<void()>;
+
     struct Options {
         /// The program and its arguments. argv[0] is a path, or a name looked up in PATH.
         std::vector<std::string> argv;
@@ -69,6 +75,25 @@ class ZCE_API ChildProcess : public zce::Object {
         /// How long, in milliseconds, output is still waited for after the exit, while a process
         /// out of the tree's reach holds the pipes open. Then they are closed.
         unsigned exit_drain_msec = 1000;
+        /// When true, child stdio[0] is a pipe writable via write() / closeStdin() instead of the
+        /// null device.
+        bool stdin_pipe = false;
+        /// When > 0 on Windows, sets JOB_OBJECT_LIMIT_JOB_MEMORY on the child's Job Object (nested
+        /// jobs are supported on Windows 8+). On POSIX, memory limits are enforced externally via
+        /// cgroup v2 / systemd scope (never RLIMIT_AS).
+        uint64_t job_memory_limit_bytes = 0;
+        /// When > 0 (1..10000 in 0.01% units, 10000 = 100%), sets a hard CPU cap
+        /// (JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP) on the
+        /// child's Windows Job Object. Values > 10000 are rejected with UV_EINVAL on all platforms.
+        /// On POSIX, CPU limits are enforced externally via cgroup v2 / systemd scope.
+        uint32_t job_cpu_rate = 0;
+        /// Maximum bytes allowed to wait in the stdin write queue (including the write in flight)
+        /// before write() refuses new data with UV_EAGAIN. 0 disables the cap.
+        size_t max_pending_stdin_bytes = 4 * 1024 * 1024;
+        /// Optional callback invoked when pendingStdinBytes() drops to 0 after queued stdin writes
+        /// complete (not invoked when the pipe is closing or errored), matching ABI-6
+        /// IStream::on_write_drained() semantics.
+        WriteDrainedCallback on_stdin_drained;
     };
 
     /// The pipe output came from.
@@ -100,10 +125,29 @@ class ZCE_API ChildProcess : public zce::Object {
      * @brief Starts the program. A ChildProcess starts once: any later call returns -1, after a
      * failed one too. To try another program, use another ChildProcess.
      * @return 0, or a negative error: libuv's (UV_ENOENT when there is no such program, UV_EINVAL
-     * for an empty argv or a bad variable name), or -1 when start() was called before, or the
-     * Reactor does not run or refused the call.
+     * for an empty argv, bad variable name, or job_cpu_rate > 10000), or -1 when start() was
+     * called before, or the Reactor does not run or refused the call.
      */
     int start(const Options& options, const OutputCallback& on_output, const ExitCallback& on_exit);
+
+    /**
+     * @brief Queues data to be written to the child's stdin pipe (requires Options::stdin_pipe).
+     * @return 0 when queued; UV_EINVAL if data is null with len > 0 or stdin_pipe was false;
+     * UV_EPIPE if the child is not running or stdin has been closed/errored; UV_EAGAIN if queuing
+     * len bytes would exceed Options::max_pending_stdin_bytes; or a negative libuv/reactor error.
+     */
+    int write(const char* data, size_t len);
+
+    /// Bytes currently queued for writing to stdin, including the write in flight. Safe from any
+    /// thread.
+    size_t pendingStdinBytes() const;
+
+    /**
+     * @brief Gracefully closes the child's stdin pipe to deliver EOF once all previously queued
+     * writes have flushed. Further write() calls fail with UV_EPIPE. No-op if stdin is not open or
+     * already closing.
+     */
+    void closeStdin();
 
     /**
      * @brief Sends signum to the tree: to its process group on POSIX. On Windows any signum
