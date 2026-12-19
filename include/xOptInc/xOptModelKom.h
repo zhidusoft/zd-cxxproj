@@ -68,6 +68,12 @@ class XOPT_API xOptModelKom : public xOptModelBase {
 
     int getSlateIdOfPort(bool is_input_port, int port_index) const override;
 
+    // Distinct non-fatal positive return from setSlate() when the slate is accepted
+    // but the model's current parameters cannot yet be configured (KOM_ERR_INVALID_CONFIG).
+    // Subsequent setParameters() may complete configuration; otherwise validateModel()
+    // reports KOM_ERR_INVALID_CONFIG explicitly.
+    static constexpr int kSlateConfigurePending = 1;
+
     int setSlate(int slate_index, const xOptSlate* slate) override;
 
     int setLanguage(const std::string& language_code) override;
@@ -79,6 +85,10 @@ class XOPT_API xOptModelKom : public xOptModelBase {
     std::vector<std::string> getPortNames(bool is_input_port) const;
 
     std::string getReportJsonByMetaName(const std::string& name) const;
+
+    // Returns the last raw KomStatus from the active problem snapshot's evaluation
+    // callbacks (e.g. KOM_ERR_EVALUATION = -4 while xOptProblem returns -1).
+    int getLastEvaluationKomStatus() const;
 
     int64_t getThermoAcquireCount() const;
 
