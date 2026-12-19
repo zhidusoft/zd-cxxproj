@@ -82,8 +82,9 @@ class ZCE_API VirtualMachineStub : public zce::Object {
     /// Listen on a URI-style address.
     /// Supported schemes:
     ///   tcp://ip:port   — TCP listener on the given IP and port
-    ///   pipe://name     — named pipe; on Linux resolves to /tmp/name,
-    ///                     on Windows uses the name as-is
+    ///   pipe://name      — named pipe; on Linux resolves to /tmp/name,
+    ///                      on Windows resolves to \\.\pipe\name
+    ///   pipe:///abs/path — Unix domain socket at an explicit absolute path (POSIX)
     int listenSchema(const char* schema);
 
     /// Stop all active RPC listeners (TCP and pipe) registered on this stub, and close the

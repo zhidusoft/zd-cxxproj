@@ -76,16 +76,21 @@ class ZCE_API ChildProcess : public zce::Object {
         /// out of the tree's reach holds the pipes open. Then they are closed.
         unsigned exit_drain_msec = 1000;
         /// When true, child stdio[0] is a pipe writable via write() / closeStdin() instead of the
-        /// null device.
+        /// null device. On POSIX, processes using stdin_pipe MUST ignore SIGPIPE (e.g.
+        /// signal(SIGPIPE, SIG_IGN), which zce::Service installs automatically) so writes after the
+        /// child closes stdin fail cleanly with UV_EPIPE instead of terminating the parent.
         bool stdin_pipe = false;
         /// When > 0 on Windows, sets JOB_OBJECT_LIMIT_JOB_MEMORY on the child's Job Object (nested
-        /// jobs are supported on Windows 8+). On POSIX, memory limits are enforced externally via
-        /// cgroup v2 / systemd scope (never RLIMIT_AS).
+        /// jobs are supported on Windows 8+). start() fails closed (terminates the child and
+        /// returns a negative error) if the requested limit cannot be enforced. On POSIX, memory
+        /// limits are enforced externally via cgroup v2 / systemd scope (never RLIMIT_AS).
         uint64_t job_memory_limit_bytes = 0;
         /// When > 0 (1..10000 in 0.01% units, 10000 = 100%), sets a hard CPU cap
         /// (JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP) on the
-        /// child's Windows Job Object. Values > 10000 are rejected with UV_EINVAL on all platforms.
-        /// On POSIX, CPU limits are enforced externally via cgroup v2 / systemd scope.
+        /// child's Windows Job Object (nested job CPU rate control requires Windows 10 1709+ /
+        /// Server 2019+). Values > 10000 are rejected with UV_EINVAL on all platforms; on Windows,
+        /// start() fails closed if the requested cap cannot be applied. On POSIX, CPU limits are
+        /// enforced externally via cgroup v2 / systemd scope.
         uint32_t job_cpu_rate = 0;
         /// Maximum bytes allowed to wait in the stdin write queue (including the write in flight)
         /// before write() refuses new data with UV_EAGAIN (a single write larger than this cap is
@@ -133,10 +138,14 @@ class ZCE_API ChildProcess : public zce::Object {
 
     /**
      * @brief Queues data to be written to the child's stdin pipe (requires Options::stdin_pipe).
-     * @return 0 when queued; UV_EINVAL if data is null with len > 0 or stdin_pipe was false;
-     * UV_EPIPE if the child is not running or stdin has been closed/errored; UV_E2BIG if len alone
-     * exceeds Options::max_pending_stdin_bytes; UV_EAGAIN if queuing len bytes on top of currently
-     * pending data would exceed Options::max_pending_stdin_bytes; or a negative libuv/reactor error.
+     * @return 0 when queued; UV_EINVAL if data is null with len > 0, or after start() when
+     * Options::stdin_pipe was false; UV_EPIPE before start() is called, once the child exits or
+     * closeStdin() is called, or when the Reactor is not running; UV_E2BIG if len alone exceeds
+     * Options::max_pending_stdin_bytes; UV_EAGAIN if queuing len bytes on top of currently pending
+     * data would exceed Options::max_pending_stdin_bytes; or a negative libuv/reactor error.
+     *
+     * On POSIX, callers MUST ensure SIGPIPE is ignored (SIG_IGN) so writing to a broken child
+     * pipe returns UV_EPIPE rather than terminating the process.
      */
     int write(const char* data, size_t len);
 
