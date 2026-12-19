@@ -88,7 +88,8 @@ class ZCE_API ChildProcess : public zce::Object {
         /// On POSIX, CPU limits are enforced externally via cgroup v2 / systemd scope.
         uint32_t job_cpu_rate = 0;
         /// Maximum bytes allowed to wait in the stdin write queue (including the write in flight)
-        /// before write() refuses new data with UV_EAGAIN. 0 disables the cap.
+        /// before write() refuses new data with UV_EAGAIN (a single write larger than this cap is
+        /// rejected immediately with UV_E2BIG). 0 disables the cap.
         size_t max_pending_stdin_bytes = 4 * 1024 * 1024;
         /// Optional callback invoked when pendingStdinBytes() drops to 0 after queued stdin writes
         /// complete (not invoked when the pipe is closing or errored), matching ABI-6
@@ -133,8 +134,9 @@ class ZCE_API ChildProcess : public zce::Object {
     /**
      * @brief Queues data to be written to the child's stdin pipe (requires Options::stdin_pipe).
      * @return 0 when queued; UV_EINVAL if data is null with len > 0 or stdin_pipe was false;
-     * UV_EPIPE if the child is not running or stdin has been closed/errored; UV_EAGAIN if queuing
-     * len bytes would exceed Options::max_pending_stdin_bytes; or a negative libuv/reactor error.
+     * UV_EPIPE if the child is not running or stdin has been closed/errored; UV_E2BIG if len alone
+     * exceeds Options::max_pending_stdin_bytes; UV_EAGAIN if queuing len bytes on top of currently
+     * pending data would exceed Options::max_pending_stdin_bytes; or a negative libuv/reactor error.
      */
     int write(const char* data, size_t len);
 

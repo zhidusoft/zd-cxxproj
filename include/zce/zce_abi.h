@@ -57,7 +57,9 @@
  *      together with ChildProcess::write(), pendingStdinBytes() and closeStdin() (stdin
  *      backpressure matching ABI-6's pending_write_bytes/on_write_drained pattern); zce_inc.h
  *      registers ZAP_ERROR_ZKSIM (0x83080000), ZAP_ERROR_ZKTASK (0x83090000) and
- *      ZAP_ERROR_ZKAGENT (0x830A0000).
+ *      ZAP_ERROR_ZKAGENT (0x830A0000); zdp_base_proto.h adds ZVM_STATUS_PROTECTED_SERVICE;
+ *      SubProcessHost (zce/zce_process.h) adds HostContext::protected_service_vmtypes and
+ *      overrides call_dblock_from_remote().
  */
 #define ZCE_ABI_VERSION 8
 

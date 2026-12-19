@@ -248,8 +248,9 @@ class ZCE_API SubProcessHost : public ::zce::zvm::Machine {
         bool python_projects = true;
         // Instance vmtypes always treated as protected host services (e.g. "KeelAgent"), in
         // addition to any instance whose zvm_t::vmstatus has ZVM_STATUS_PROTECTED_SERVICE set.
-        // Remote deleteVM, renameVM, stopVM, and uploadVM(force_replace) are refused on protected
-        // services with zdp_base::ZDP_ERRO_BADPRIV.
+        // Remote deleteVM, renameVM, stopVM, restartVM, uploadVM(force_replace), and remote
+        // creation (newVM/uploadVM) of protected service vmtypes are refused with
+        // zdp_base::ZDP_ERRO_BADPRIV.
         std::vector<std::string> protected_service_vmtypes = {"KeelAgent"};
     };
 
