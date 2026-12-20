@@ -46,7 +46,10 @@
 // 9: XocHost.h adds xocMarkWorkspaceModified() and xocPluginDisplayName(); ProjectFactory adds
 //    translateTypeName() and translateTypeDescription().
 // 10: XocHost.h adds XocHostEndpoint, xocWorkspaceHosts(), and xocListInstances().
-#define XOC_PLUGIN_ABI_VERSION 10
+// 11: Adds IAiParticipant.h (XocAiContextSnapshot, IAiParticipant, XOC_AI_PARTICIPANT_IID)
+//     and 5 XOC_API functions in XocHost.h: xocOpenAiAssistant, xocRequestL3Ticket,
+//     xocRequestElevationTicket, xocSignElevationPop, and xocIsEngineerLocked (v4.2 §6.1, R3-N3).
+#define XOC_PLUGIN_ABI_VERSION 11
 
 /**
  * @brief IXocPlugin 的 Qt 接口标识

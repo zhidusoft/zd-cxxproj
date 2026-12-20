@@ -2,9 +2,14 @@
 
 #include "XocExport.h"
 #include "XocHostInstances.h"
+#include <QByteArray>
 #include <QIcon>
+#include <QJsonObject>
 #include <QSize>
 #include <QString>
+#include <QStringList>
+#include <cstdint>
+#include <functional>
 
 class QWidget;
 
@@ -58,3 +63,37 @@ XOC_API void xocMarkSolutionModified();
  */
 XOC_API QString xocPluginDisplayName(const QString& pluginId,
                                      const QString& defaultName = QString());
+
+// ---- ABI v11: AI Assistant, L3 Single-Use Ticket & Elevation PoP (v4.2 §6.1, R3-N3) ----
+
+/// 唤起右侧 AI Dock。当 autoSend=true 时该回合强制 Plan 模式，extraContext 加数据围栏标注非受信。
+XOC_API void xocOpenAiAssistant(const QString& initialPrompt = QString(),
+                                const QJsonObject& extraContext = QJsonObject(),
+                                bool autoSend = false);
+
+/// 为人类高危单次交互申请一次性 Ed25519 L3Ticket（展示 K615/内容哈希 + xocConfirmYesNo + 口令 KDF-HMAC）。
+XOC_API void xocRequestL3Ticket(
+    const QString& targetInstance,
+    const QString& action,
+    const QString& targetName,
+    const QByteArray& canonicalPayload,
+    std::function<void(bool ok, const QString& sha256, const QString& ticket, const QString& err)> done);
+
+/// 为人类连续交互（Python 控制台/脚本编辑试跑）申请 PoP 绑定作用域时效提权票据（<=900s、限指定 actions、绝不发给 Agent）。
+XOC_API void xocRequestElevationTicket(
+    const QString& targetInstance,
+    const QStringList& actions,
+    int ttlSeconds,
+    int maxUses,
+    std::function<void(bool ok, const QString& ticketHandle, const QString& err)> done);
+
+/// 使用 keeldeck_core 内存中的临时 Ed25519 私钥对本次提权调用的原始 ZDS 业务参数摘要签发 PoP 证明（R2-M1/R2-N9/R3-N1）。
+XOC_API bool xocSignElevationPop(const QString& ticketHandle,
+                                 const QString& method,
+                                 const QByteArray& argsDigestHex,
+                                 int64_t* outPopSeq,
+                                 QString* outPopSigB64Url,
+                                 QString* outErr = nullptr);
+
+/// 查询当前工程是否处于锁定态（锁定时禁止提权/审批，内存中短期密钥已擦除）。
+XOC_API bool xocIsEngineerLocked();
