@@ -75,4 +75,27 @@
     <Message Importance="high" Condition="'$(Configuration)'!='Release'"
              Text="$(KeelHostModuleName) $(KeelHostModuleVersion): $(OutDir)$(TargetName)$(TargetExt)" />
   </Target>
+
+  <!--
+    Windows counterpart of cmake/KeelHostModuleCheck.cmake (v4.2 §4, V4-S11):
+    Verifies with dumpbin /imports, /symbols, and /exports that a KeelHost module DLL:
+      1. exports khost_module_entry;
+      2. defines NO private static copy of global-state libraries (libzce, libuv, OpenSSL,
+         libpq, hiredis, Lua);
+      3. when it links OpenSSL, dynamically imports the exact same libssl-3-x64.dll /
+         libcrypto-3-x64.dll DLLs as zce.dll (zero static OpenSSL or mismatched OpenSSL DLLs).
+    Set KeelHostSkipSymbolCheck=true only for diagnostics; enabled by default.
+  -->
+  <Target Name="KeelHostModuleSymbolCheck"
+          AfterTargets="KeelHostModuleManifest"
+          Condition="'$(ConfigurationType)'=='DynamicLibrary' and '$(KeelHostSkipSymbolCheck)'!='true'">
+    <PropertyGroup>
+      <_KhTargetDll>$(OutDir)$(TargetName)$(TargetExt)</_KhTargetDll>
+      <_KhZceDll>$(SolutionDir)bin\$(Platform)\$(Configuration)\zce.dll</_KhZceDll>
+      <_KhZceDll Condition="!Exists('$(_KhZceDll)')">$(SolutionDir)bin\$(Platform)\KeelHost\zce.dll</_KhZceDll>
+      <_KhDumpbin>dumpbin.exe</_KhDumpbin>
+      <_KhDumpbin Condition="'$(VC_ExecutablePath_x64)'!='' and Exists('$(VC_ExecutablePath_x64)\dumpbin.exe')">$(VC_ExecutablePath_x64)\dumpbin.exe</_KhDumpbin>
+    </PropertyGroup>
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $dll='$(_KhTargetDll)'; $zce='$(_KhZceDll)'; $db='$(_KhDumpbin)'; $exp=(&amp; $db /nologo /exports $dll) -join [Environment]::NewLine; if ($exp -notmatch '\bkhost_module_entry\b') { throw ('KeelHostModuleSymbolCheck: ' + $dll + ' does not export khost_module_entry') }; $syms=(&amp; $db /nologo /symbols $dll 2&gt;$null) -join [Environment]::NewLine; $banned=@('zce_singleton_slot','uv_run','SSL_CTX_new','OPENSSL_init_crypto','PQconnectdb','redisConnect','lua_newstate'); foreach ($s in $banned) { if ($syms -match ('SECT[0-9A-F]+.*External\s+\|\s+_?' + [regex]::Escape($s) + '\b')) { throw ('KeelHostModuleSymbolCheck: ' + $dll + ' defines static global-state symbol ' + $s) } }; $imp=(&amp; $db /nologo /imports $dll) -join [Environment]::NewLine; $modSsl=[regex]::Matches($imp, '(?im)^\s*(lib(?:ssl|crypto)[^\s]+\.dll)\s*$') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } | Sort-Object -Unique; if ($modSsl.Count -gt 0 -and (Test-Path $zce)) { $zceImp=(&amp; $db /nologo /imports $zce) -join [Environment]::NewLine; $zceSsl=[regex]::Matches($zceImp, '(?im)^\s*(lib(?:ssl|crypto)[^\s]+\.dll)\s*$') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } | Sort-Object -Unique; foreach ($d in $modSsl) { if ($zceSsl -notcontains $d) { throw ('KeelHostModuleSymbolCheck: ' + $dll + ' imports ' + $d + ' which does not match zce.dll OpenSSL imports: ' + ($zceSsl -join ', ')) } } }; Write-Host ('KeelHostModuleSymbolCheck OK: ' + $dll)&quot;" />
+  </Target>
 </Project>
