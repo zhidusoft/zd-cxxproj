@@ -2,6 +2,7 @@
 
 #include "XocExport.h"
 #include "XocHostInstances.h"
+#include "XocKeelConAuth.h"
 #include <QByteArray>
 #include <QIcon>
 #include <QJsonObject>
