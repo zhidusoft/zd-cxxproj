@@ -49,7 +49,11 @@
 // 11: Adds IAiParticipant.h (XocAiContextSnapshot, IAiParticipant, XOC_AI_PARTICIPANT_IID)
 //     and 5 XOC_API functions in XocHost.h: xocOpenAiAssistant, xocRequestL3Ticket,
 //     xocRequestElevationTicket, xocSignElevationPop, and xocIsEngineerLocked (v4.2 §6.1, R3-N3).
-#define XOC_PLUGIN_ABI_VERSION 11
+// 12: Adds XocKeelConAuth.h (XocKeelConSessionInfo and unified KeelCon host auth API:
+//     xocKeelConNormalizeOrigin, xocKeelConIsAllowedOrigin, xocKeelConDefaultOrigin,
+//     xocKeelConSession, xocKeelConApplyAuthHeader, xocKeelConPromptSignIn,
+//     xocKeelConSignOut, xocKeelConNotifyUnauthorized, xocKeelConSubscribeAuthChanged).
+#define XOC_PLUGIN_ABI_VERSION 12
 
 /**
  * @brief IXocPlugin 的 Qt 接口标识
