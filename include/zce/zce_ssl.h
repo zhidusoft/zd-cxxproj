@@ -173,6 +173,7 @@ public:
     zce_ssl(const zce::SmartPtr<zce::Reactor>& reactor, const zce::TlsClientOptions& opts,
             const char* dialed_host);
 
+    zce_ssl(const zce::SmartPtr<zce::Reactor>& reactor, SSL_CTX* listener);
     ~zce_ssl();
 
     static SSL_CTX* init_ssl_ctx(bool isserver, const char* verifycrt, const char* cert, const char* key);
