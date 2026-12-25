@@ -466,6 +466,113 @@ LIBIDH_API int idh_group_writearrays(idh_group_t batch_id, int* results,
 
 LIBIDH_API void idh_group_destroy(idh_group_t batch_id);
 
+/* History: the values a tag had over a time range. Open a reader for the range, read page by page
+ * until a call returns 0, and close it:
+ *
+ *     idh_history_t history;
+ *     int count = idh_history_open(source, &tag, start_us, end_us, &history);
+ *     if (count == 0) {
+ *         while ((count = idh_history_read(history, points, capacity)) > 0) use(points, count);
+ *         idh_history_close(history);
+ *     }
+ *     if (count < 0) ...  // an error code
+ *
+ * Times are UTC in microseconds since 2000-01-01T00:00:00Z. idh_real_t counts from the same moment,
+ * but in milliseconds: convert with idh_history_time_from_ms and idh_history_time_to_ms.
+ * A range includes its start and excludes its end, so adjacent ranges neither repeat a point nor
+ * miss one.
+ *
+ * So far only KeelBase sources have history; the others return IDH_ERROR_UNSUPPORT. */
+
+typedef long long idh_history_t;
+
+typedef struct _idh_history_point {
+    int64_t time_us;  // UTC, microseconds since 2000-01-01
+    double value;     // also given when the quality is not good
+    uint8_t quality;  // IDH_QUALITY
+    uint8_t reserved[7];
+} idh_history_point_t;
+
+/* What the points of one time window amount to. Only points of good quality are used; without one
+ * the values are NaN. */
+typedef struct _idh_history_window {
+    int64_t time_us;      // start of the window
+    double avg;           // sum / used_count: the mean of the points, NOT weighted by time. A value
+                          // stored only when it changed counts once, however long it lasted
+    double min;
+    double max;
+    double first;         // the earliest point used
+    double last;          // the latest point used
+    double sum;
+    uint64_t count;       // points in the window
+    uint64_t used_count;  // points the values were computed from
+    uint8_t quality;      // GOOD: every point was used
+                          // UNCERTAIN|LOWDATA: some points were not good and were left out
+                          // INVALID|NODATA: there are no points
+                          // INVALID|BADQUALITY: there are points, but no good one
+                          // INVALID|BADVALUE: avg or sum is not a finite number
+    uint8_t reserved[7];
+} idh_history_window_t;
+
+static inline int64_t idh_history_time_from_ms(uint64_t ms) { return (int64_t)ms * 1000; }
+
+/* Rounds down to the millisecond. idh_real_t has no times before 2000: they become 0. */
+static inline uint64_t idh_history_time_to_ms(int64_t us) {
+    return us > 0 ? (uint64_t)us / 1000 : 0;
+}
+
+/* Opens a reader for the points of one tag in [start_us, end_us). start_us may be INT64_MIN, from
+ * the first point on, and end_us INT64_MAX, up to the latest point there is.
+ * Returns 0, or a negative error code with *history set to IDH_INVALID_HANDLE:
+ * IDH_ERRCODE_INVALIDHANDLE (no such source), IDH_ERROR_INVALID (a pointer is NULL, or start_us is
+ * after end_us), IDH_ERROR_UNSUPPORT, IDH_ERROR_CLOSED.
+ * Opening does not contact the server, so it works while the connection is down, and a tag that
+ * does not exist is reported by the first read. */
+LIBIDH_API int idh_history_open(idh_source_t source_id, const idh_tag_t* tag, int64_t start_us,
+                                int64_t end_us, idh_history_t* history);
+
+/* Opens a reader for summaries of one tag. [start_us, end_us) is cut into windows of interval_us
+ * from start_us on; the last one may be shorter. Every window is returned, also one without points,
+ * so tags read with the same range and interval line up by index.
+ * As idh_history_open, but both ends must be real times, and interval_us above 0. */
+LIBIDH_API int idh_history_open_windows(idh_source_t source_id, const idh_tag_t* tag,
+                                        int64_t start_us, int64_t end_us, int64_t interval_us,
+                                        idh_history_t* history);
+
+/* Reads the next points or windows, oldest first, with the call that fits how the reader was
+ * opened. Returns how many were stored, 0 at the end of the range, or a negative error code. Fewer
+ * than capacity does not mean the end: one call may return less than what is there.
+ * An error stores nothing and loses nothing: the reader stays valid, and the next call goes on from
+ * the same place, also after a reconnect or a restart of the server.
+ * - IDH_ERRCODE_BADSROUCE: not connected; returned at once, without waiting for the connection;
+ * - IDH_ERROR_TIMEOUT: no answer in time;
+ * - IDH_ERROR_NORESOURCE: the server is busy;
+ * - IDH_ERRCODE_INVALIDTAG: no such tag;
+ * - IDH_ERRCODE_UNSUPPORTTYPE: the tag does not hold single numbers or Booleans;
+ * - IDH_ERRCODE_ACCESSDENIED: the server refused;
+ * - IDH_ERRCODE_INVALIDHANDLE: not a reader, or not one of this kind;
+ * - IDH_ERROR_INVALID: the array is NULL or capacity is 0;
+ * - IDH_ERROR_CLOSED: the source has been destroyed. The reader is of no more use: close it;
+ * - IDH_ERRCODE_FAILED: any other failure of the server.
+ * One thread at a time reads from a reader; different readers do not affect each other's place.
+ * After idh_history_read has returned 0, a further call returns the points that were added to the
+ * range after the last one read, if any. */
+LIBIDH_API int idh_history_read(idh_history_t history, idh_history_point_t* points,
+                                unsigned capacity);
+
+LIBIDH_API int idh_history_read_windows(idh_history_t history, idh_history_window_t* windows,
+                                        unsigned capacity);
+
+/* Where the next read starts, for going on later, for example after a restart of the program: open
+ * a new reader with *next_us as its start and the same end and interval. No point is missed; from
+ * a source that can hold several points at the same time, those at *next_us may come again.
+ * Returns 0, IDH_ERRCODE_INVALIDHANDLE or IDH_ERROR_INVALID (next_us is NULL). */
+LIBIDH_API int idh_history_position(idh_history_t history, int64_t* next_us);
+
+/* Every reader must be closed, also after its source has been destroyed. A read under way in
+ * another thread ends early with IDH_ERROR_CLOSED. */
+LIBIDH_API void idh_history_close(idh_history_t history);
+
 #ifdef __cplusplus
 }
 #endif
