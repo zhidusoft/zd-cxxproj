@@ -14,6 +14,9 @@
  *    <co|di|ir|hr><address>[.<bit>][:<type>][@<word order>], with a 0-based address, e.g.
  *    hr100:f32@cdab or hr10.3. Types: bool i16 u16 i32 u32 i64 u64 f32 f64; word orders: abcd
  *    cdab badc dcba.
+ * 5. KeelBase: the source string is described in the README of libidh. A tag's namespace_index is
+ *    0 and its tag_name is matched exactly; tags are never created. Writing a tag adds a point,
+ *    stamped with the local UTC time, to its history.
  */
 
 #ifdef _WIN32
@@ -97,6 +100,7 @@ typedef enum _IDH_ERRCODE {
     IDH_ERRCODE_SUBSCRIBEFAILED,
     IDH_ERRCODE_INCONSISTENT,  // inconsistent request, e.g. write different values for the same tag
     IDH_ERRCODE_BADSROUCE,
+    IDH_ERRCODE_ACCESSDENIED,  // the server refused the operation: no permission, or read-only
 
 } IDH_ERRCODE;
 
@@ -222,6 +226,7 @@ typedef enum _IDH_RTSOURCE  {
     IDH_RTSOURCE_DA,
     IDH_RTSOURCE_CSV,
     IDH_RTSOURCE_MODBUS,  // Modbus TCP, see note 4 at the top
+    IDH_RTSOURCE_KBASE,   // KeelBase, see note 5 at the top
     IDH_RTSOURCE_COUNT
 } IDH_RTSOURCE;
 
@@ -372,13 +377,14 @@ LIBIDH_API int idh_source_readvalues(idh_source_t source_id, idh_real_t* values,
 LIBIDH_API int idh_source_writevalues(idh_source_t source_id, int* results, const double* values,
                                       const idh_tag_t* tags_ptr, int tags_size);
 
-/* Array read and write, OPC UA and OPC DA: other sources return IDH_ERROR_UNSUPPORT. The scalar
- * APIs above keep rejecting arrays.
+/* Array read and write. Sources without arrays, such as Modbus, return IDH_ERROR_UNSUPPORT. The
+ * scalar APIs above keep rejecting arrays.
  * index_ranges: NULL, or one entry per tag. An entry that is NULL or "" means the whole array;
  * otherwise it is an OPC UA NumericRange such as "3", "2:5" or "0:1,2:3". A single element is
  * written "2", not "2:2". OPC DA has no index ranges: a read applies the range locally, with the
  * same results as an OPC UA server; a write with a range is IDH_ERROR_UNSUPPORT for that entry.
  * OPC DA arrays are one-dimensional SAFEARRAYs.
+ * KeelBase arrays are one-dimensional DOUBLE, FLOAT or INT32; index ranges work as for OPC DA.
  * Both return a negative error code when the whole call fails: IDH_ERRCODE_INVALIDHANDLE,
  * IDH_ERROR_INVALID (arrays/results, values or tags NULL, or tags_size <= 0), IDH_ERROR_UNSUPPORT,
  * or a connection failure. Once the arguments are valid, every entry's result is first set to
