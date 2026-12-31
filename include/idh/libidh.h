@@ -594,6 +594,50 @@ LIBIDH_API int idh_history_position(idh_history_t history, int64_t* next_us);
  * Does nothing if history is IDH_INVALID_HANDLE. */
 LIBIDH_API void idh_history_close(idh_history_t history);
 
+/* Endpoint identity and SecureChannel security policy query.
+ * Callers must set out_identity->struct_size = sizeof(idh_endpoint_identity_t) before calling
+ * idh_source_get_endpoint_identity. On any error other than NULL out_identity or too-small
+ * struct_size, the struct is cleared (with struct_size preserved) so callers never see stale
+ * identity fields.
+ *
+ * flags bitmask:
+ *   IDH_ENDPOINT_IDENTITY_FLAG_VERIFIED       (bit0): endpoint identity was queried from the
+ *                                                     connected source and is non-empty.
+ *   IDH_ENDPOINT_IDENTITY_FLAG_HISTORIAN_HINT (bit1): endpoint is a known historian (e.g. KeelBase).
+ *   IDH_ENDPOINT_IDENTITY_FLAG_CHANNEL_AUTH   (bit2): SecureChannel is cryptographically
+ *                                                     authenticated (always 0 for SecurityPolicy
+ *                                                     None; self-reported identity is NOT auth). */
+#define IDH_ENDPOINT_IDENTITY_FLAG_VERIFIED 0x00000001u
+#define IDH_ENDPOINT_IDENTITY_FLAG_HISTORIAN_HINT 0x00000002u
+#define IDH_ENDPOINT_IDENTITY_FLAG_CHANNEL_AUTH 0x00000004u
+
+typedef struct _idh_endpoint_identity {
+    uint32_t struct_size;          /* caller sets sizeof(idh_endpoint_identity_t) */
+    uint32_t flags;                /* IDH_ENDPOINT_IDENTITY_FLAG_* bitmask */
+    char application_uri[256];     /* UA ApplicationUri / KBase "urn:kbase:native" */
+    char product_uri[256];         /* UA ProductUri */
+    char server_name[256];         /* UA ApplicationName / DA ProgID / KBase instance */
+    char endpoint_url[256];        /* connected endpoint URL (without credentials) */
+    char cert_sha256[65];          /* lowercase hex SHA-256 of connected server cert, or "" */
+    char security_policy_uri[128]; /* actual connected SecureChannel SecurityPolicy URI */
+} idh_endpoint_identity_t;
+
+/* Returns 0 on success; IDH_ERROR_UNSUPPORT if the source protocol does not expose endpoint
+ * identity (e.g. Modbus); IDH_ERRCODE_BADSROUCE if not connected; IDH_ERRCODE_INVALIDHANDLE if
+ * source_id is not a valid source handle; IDH_ERROR_INVALID if out_identity is NULL or
+ * struct_size < sizeof(idh_endpoint_identity_t). */
+LIBIDH_API int idh_source_get_endpoint_identity(idh_source_t source_id,
+                                                idh_endpoint_identity_t* out_identity);
+
+/* Queries whether this libidh build supports the requested SecureChannel security policy for
+ * source_type without opening a connection. For IDH_RTSOURCE_UA, only "None" and
+ * "http://opcfoundation.org/UA/SecurityPolicy#None" are currently supported (returns 0); any
+ * other policy returns IDH_ERROR_UNSUPPORT (no silent downgrade). Non-UA source types return
+ * IDH_ERROR_UNSUPPORT. Invalid source_type or NULL/empty security_policy returns
+ * IDH_ERROR_INVALID. */
+LIBIDH_API int idh_source_check_security_policy(IDH_RTSOURCE source_type,
+                                                const char* security_policy);
+
 #ifdef __cplusplus
 }
 #endif
