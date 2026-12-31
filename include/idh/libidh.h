@@ -594,49 +594,92 @@ LIBIDH_API int idh_history_position(idh_history_t history, int64_t* next_us);
  * Does nothing if history is IDH_INVALID_HANDLE. */
 LIBIDH_API void idh_history_close(idh_history_t history);
 
-/* Endpoint identity and SecureChannel security policy query.
- * Callers must set out_identity->struct_size = sizeof(idh_endpoint_identity_t) before calling
- * idh_source_get_endpoint_identity. On any error other than NULL out_identity or too-small
- * struct_size, the struct is cleared (with struct_size preserved) so callers never see stale
- * identity fields.
+/* Endpoint identity query for an active data source (WP-05 / ADR-13).
+ *
+ * Ownership and snapshot lifetime:
+ *   - out_identity is caller-allocated and filled by value; no heap pointers are returned and
+ *     no free function is required.
+ *   - The result is a point-in-time snapshot without a connection-epoch token. Within a single
+ *     call, drivers enforce coherence against the active session (e.g. UA discards partial or
+ *     mixed results if a disconnect or reconnect occurs mid-query). Callers MUST re-query after
+ *     any reconnect, endpoint switch, or role activation and MUST NOT cache a prior snapshot
+ *     across reconnections.
+ *
+ * struct_size prefix contract:
+ *   - Callers MUST set out_identity->struct_size >= sizeof(idh_endpoint_identity_t) before
+ *     calling. On success (0), struct_size is set to sizeof(idh_endpoint_identity_t) and any
+ *     trailing extension bytes beyond sizeof(idh_endpoint_identity_t) are left untouched.
+ *   - On any error other than NULL out_identity or struct_size < sizeof(idh_endpoint_identity_t),
+ *     only the known sizeof(idh_endpoint_identity_t) prefix is zeroed while preserving the
+ *     caller-supplied struct_size and leaving trailing extension bytes untouched.
  *
  * flags bitmask:
- *   IDH_ENDPOINT_IDENTITY_FLAG_VERIFIED       (bit0): endpoint identity was queried from the
- *                                                     connected source and is non-empty.
- *   IDH_ENDPOINT_IDENTITY_FLAG_HISTORIAN_HINT (bit1): endpoint is a known historian (e.g. KeelBase).
+ *   IDH_ENDPOINT_IDENTITY_FLAG_VERIFIED       (bit0): non-empty endpoint identity was verified
+ *                                                     from the active connected source:
+ *                                                     UA = non-empty application_uri consistent
+ *                                                     between handshake endpoint, re-queried
+ *                                                     GetEndpoints, and ServerArray/BuildInfo;
+ *                                                     DA = resolved non-GUID ProgID;
+ *                                                     KBase = active data session.
+ *   IDH_ENDPOINT_IDENTITY_FLAG_HISTORIAN_HINT (bit1): endpoint matches a known historian
+ *                                                     ("urn:kbase:" prefix or "keelbase"
+ *                                                     substring, case-insensitive, or native
+ *                                                     KBase source).
  *   IDH_ENDPOINT_IDENTITY_FLAG_CHANNEL_AUTH   (bit2): SecureChannel is cryptographically
- *                                                     authenticated (always 0 for SecurityPolicy
- *                                                     None; self-reported identity is NOT auth). */
+ *                                                     authenticated. Always 0 for UA
+ *                                                     SecurityPolicy#None (even when cert_sha256
+ *                                                     is populated or username token encryption
+ *                                                     is used), and always 0 for DA and KBase.
+ *
+ * Per-protocol field population (unused fields are empty strings ""):
+ *   - OPC UA: application_uri, product_uri, server_name, endpoint_url (without credentials),
+ *     cert_sha256 (lowercase SHA-256 hex of endpoint ServerCertificate if present; self-reported
+ *     under SecurityPolicy#None and NOT channel auth), security_policy_uri (actual live
+ *     SecureChannel policy URI).
+ *   - OPC DA: server_name (resolved ProgID from local registry or target-host OPCEnum, or ""
+ *     if CLSID could not be resolved), endpoint_url ("opc.da://<host>/<progid-or-clsid>", no
+ *     query); application_uri, product_uri, cert_sha256, security_policy_uri are "".
+ *   - KeelBase: application_uri ("urn:kbase:native"), product_uri ("urn:kbase:product"),
+ *     server_name (instance name), endpoint_url (actual resolved data-plane RPC address
+ *     "kbase://<rpc-host>:<rpc-port>/<instance>", without credentials/tokens); cert_sha256 and
+ *     security_policy_uri are "". */
 #define IDH_ENDPOINT_IDENTITY_FLAG_VERIFIED 0x00000001u
 #define IDH_ENDPOINT_IDENTITY_FLAG_HISTORIAN_HINT 0x00000002u
 #define IDH_ENDPOINT_IDENTITY_FLAG_CHANNEL_AUTH 0x00000004u
 
 typedef struct _idh_endpoint_identity {
-    uint32_t struct_size;          /* caller sets sizeof(idh_endpoint_identity_t) */
+    uint32_t struct_size;          /* in: >= sizeof(idh_endpoint_identity_t); out(0): filled size */
     uint32_t flags;                /* IDH_ENDPOINT_IDENTITY_FLAG_* bitmask */
-    char application_uri[256];     /* UA ApplicationUri / KBase "urn:kbase:native" */
-    char product_uri[256];         /* UA ProductUri */
-    char server_name[256];         /* UA ApplicationName / DA ProgID / KBase instance */
-    char endpoint_url[256];        /* connected endpoint URL (without credentials) */
-    char cert_sha256[65];          /* lowercase hex SHA-256 of connected server cert, or "" */
-    char security_policy_uri[128]; /* actual connected SecureChannel SecurityPolicy URI */
+    char application_uri[256];     /* UA ApplicationUri / KBase "urn:kbase:native" / DA "" */
+    char product_uri[256];         /* UA ProductUri / KBase "urn:kbase:product" / DA "" */
+    char server_name[256];         /* UA ApplicationName / DA resolved ProgID / KBase instance */
+    char endpoint_url[256];        /* UA endpoint / DA opc.da URL / KBase data-plane RPC URL */
+    char cert_sha256[65];          /* UA endpoint cert lowercase SHA-256 hex, or "" */
+    char security_policy_uri[128]; /* UA actual live SecureChannel SecurityPolicy URI, or "" */
 } idh_endpoint_identity_t;
 
-/* Returns 0 on success; IDH_ERROR_UNSUPPORT if the source protocol does not expose endpoint
- * identity (e.g. Modbus); IDH_ERRCODE_BADSROUCE if not connected; IDH_ERRCODE_INVALIDHANDLE if
- * source_id is not a valid source handle; IDH_ERROR_INVALID if out_identity is NULL or
- * struct_size < sizeof(idh_endpoint_identity_t). */
+/* Queries the point-in-time endpoint identity of a connected source.
+ *
+ * Return codes:
+ *   0 (IDH_ERRCODE_SUCCESS)   : query completed. Returning 0 does NOT guarantee VERIFIED:
+ *                               missing UA identity, UA endpoint/node inconsistency, or an
+ *                               unresolved DA CLSID return 0 with VERIFIED == 0 and empty
+ *                               unverified fields. Callers MUST check
+ *                               (flags & IDH_ENDPOINT_IDENTITY_FLAG_VERIFIED) and required
+ *                               non-empty fields before trusting identity.
+ *   IDH_ERROR_INVALID         : out_identity is NULL, struct_size is too small, or an identity
+ *                               field contains an embedded NUL byte.
+ *   IDH_ERROR_SHRTLEN         : an identity field exceeds its fixed buffer (no silent truncation).
+ *   IDH_ERRCODE_INVALIDHANDLE : source_id is not a valid live source handle.
+ *   IDH_ERROR_UNSUPPORT       : source protocol does not expose endpoint identity (e.g. Modbus).
+ *   IDH_ERRCODE_BADSROUCE     : source is disconnected/invalid, mid-query disconnect or reconnect
+ *                               occurred (UA), UA service-level GetEndpoints/Read transport or
+ *                               service failure (mapped to IDH_ERRCODE_BADSROUCE), DA GetStatus
+ *                               failed, or KBase has no active data-plane session.
+ *   IDH_ERROR_TIMEOUT / IDH_ERROR_CLOSED / IDH_ERRCODE_INVALIDSERVER :
+ *                               DA COM worker thread timed out, closed, or is unavailable. */
 LIBIDH_API int idh_source_get_endpoint_identity(idh_source_t source_id,
                                                 idh_endpoint_identity_t* out_identity);
-
-/* Queries whether this libidh build supports the requested SecureChannel security policy for
- * source_type without opening a connection. For IDH_RTSOURCE_UA, only "None" and
- * "http://opcfoundation.org/UA/SecurityPolicy#None" are currently supported (returns 0); any
- * other policy returns IDH_ERROR_UNSUPPORT (no silent downgrade). Non-UA source types return
- * IDH_ERROR_UNSUPPORT. Invalid source_type or NULL/empty security_policy returns
- * IDH_ERROR_INVALID. */
-LIBIDH_API int idh_source_check_security_policy(IDH_RTSOURCE source_type,
-                                                const char* security_policy);
 
 #ifdef __cplusplus
 }
