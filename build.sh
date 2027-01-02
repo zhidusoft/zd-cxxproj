@@ -88,7 +88,19 @@ build_module() {
 build_module libsrc/libzce -DBUILD_TESTS=ON
 # libzce.so / libzcepy.so (ymwang78/HostVM#42), which KeelHost links; libzce.a stays for the
 # programs that link it statically
-build_module_dir libsrc/libzce .build-shared -DBUILD_SHARED_LIBS=ON
+# It is built with keellock:// database credentials (ymwang78/libzce#364), which need the klock client
+# library of libsrc/liblock. Without liblock the build stops here: a host without this support looks the
+# same until a module asks for a credential. klock goes to a private prefix and into libzce.so only;
+# KeelBase links a klock of its own, so the symbols of this copy stay hidden (--exclude-libs).
+if [[ ! -d "$CXXPROJ_PATH/libsrc/liblock" ]]; then
+    echo "ERROR: $CXXPROJ_PATH/libsrc/liblock not found; libzce.so needs it for keellock:// database credentials." >&2
+    exit 1
+fi
+KLOCK_SDK="$CXXPROJ_PATH/libsrc/liblock/build-sdk/install"
+build_module_dir libsrc/liblock build-sdk -DCMAKE_BUILD_TYPE=Release -DKLOCK_BUILD_DEMO=OFF \
+    -DKLOCK_BUILD_GUARDPACK=OFF -DKLOCK_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$KLOCK_SDK"
+build_module_dir libsrc/libzce .build-shared -DBUILD_SHARED_LIBS=ON -DENABLE_ZDB_KEELLOCK=ON \
+    -DCMAKE_PREFIX_PATH="$KLOCK_SDK" "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,libklock.a"
 # KeelHost needs the shared libzce alone (ymwang78/KeelHost#47): keelhost.bin is the core, and every
 # module below is a plugin of its own in bin/<arch>/modules/<Name>. Neither waits for the other; a
 # module built later is loaded by the next instance that starts.
